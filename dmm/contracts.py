@@ -61,6 +61,7 @@ class Lane(TypedDict):
 
 
 class Bundle(TypedDict):
+    run_id: str          # names the run folder under the state dir ("" if unrecorded)
     location: Location
     lanes: dict[str, Lane]
     credits: list[str]   # on-screen credits owed (e.g. "Flight data: adsb.fi")

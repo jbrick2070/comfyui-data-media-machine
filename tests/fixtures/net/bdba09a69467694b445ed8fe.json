@@ -1,0 +1,9 @@
+{
+ "fetched_at": 1797665551.1039164,
+ "headers": {
+  "Content-Type": "application/json"
+ },
+ "origin": "recorded",
+ "status": 200,
+ "url": "https://opendata.adsb.fi/api/v2/lat/60.1695/lon/24.9354/dist/27"
+}

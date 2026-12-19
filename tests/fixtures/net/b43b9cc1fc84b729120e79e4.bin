@@ -1,0 +1,10 @@
+{"now": 1797665506.001
+,"aircraft":[
+{"hex":"04c255","type":"adsb_icao","flight":"ELW103  ","r":"5Y-YWB","t":"C208","desc":"CESSNA 208 Caravan","alt_baro":12000,"alt_geom":12725,"gs":170.2,"track":273.03,"baro_rate":0,"squawk":"5476","emergency":"none","category":"A1","nav_qnh":1013.6,"nav_altitude_mcp":12000,"lat":-1.304214,"lon":36.440906,"nic":8,"rc":186,"seen_pos":0.047,"version":2,"nic_baro":1,"nac_p":8,"nac_v":2,"sil":3,"sil_type":"perhour","gva":1,"sda":2,"alert":0,"spi":0,"mlat":[],"tisb":[],"messages":4097,"seen":0.0,"rssi":-23.0,"dst":22.542,"dir":266.8},
+{"hex":"068099","type":"adsb_icao","flight":"UGD201  ","r":"5X-KDP","t":"CRJ9","desc":"BOMBARDIER Regional Jet CRJ-900","alt_baro":17000,"alt_geom":18200,"gs":379.4,"tas":370,"track":291.49,"track_rate":0.00,"roll":0.18,"geom_rate":2048,"squawk":"1374","emergency":"none","category":"A3","nav_qnh":1012.8,"nav_altitude_mcp":34016,"nav_heading":288.98,"lat":-1.246857,"lon":36.678787,"nic":8,"rc":186,"seen_pos":0.096,"version":2,"nic_baro":1,"nac_p":9,"nac_v":1,"sil":3,"sil_type":"perhour","gva":2,"sda":2,"alert":0,"spi":0,"mlat":[],"tisb":[],"messages":2790,"seen":0.0,"rssi":-6.4,"dst":8.545,"dir":284.8},
+{"hex":"04c3cb","type":"adsb_icao","flight":"5YCEF   ","alt_baro":12900,"alt_geom":13675,"gs":225.6,"track":327.86,"baro_rate":-896,"squawk":"5377","emergency":"none","category":"A1","nav_qnh":1026.0,"nav_altitude_mcp":8000,"lat":-1.685098,"lon":36.850702,"nic":8,"rc":186,"seen_pos":7.642,"version":2,"nic_baro":1,"nac_p":9,"nac_v":2,"sil":2,"sil_type":"perhour","gva":2,"sda":2,"alert":0,"spi":0,"mlat":[],"tisb":[],"messages":230,"seen":3.1,"rssi":-27.7,"dst":24.237,"dir":175.2},
+{"hex":"04c21a","type":"adsb_icao","flight":"JMA8642 ","r":"5Y-JXH","t":"DH8D","desc":"DE HAVILLAND DHC-8-400 Dash 8","alt_baro":5075,"gs":10.2,"calc_track":54,"true_heading":56.25,"squawk":"5452","emergency":"none","category":"A2","lat":-1.324272,"lon":36.920882,"nic":8,"rc":186,"seen_pos":15.101,"version":0,"nac_p":8,"sil":2,"sil_type":"perhour","alert":0,"spi":0,"mlat":[],"tisb":[],"messages":45,"seen":0.3,"rssi":-24.0,"dst":6.708,"dir":111.5}
+]
+,"resultCount": 4
+,"ptime": 0.051
+}

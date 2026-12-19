@@ -4,7 +4,7 @@ Turns any place on Earth into a short local report: nearest live cameras
 first, then weather, flights and hazards, voiced locally and cut to video.
 Every data feed is free and needs no account or key.
 
-Status: 4.0 is under construction (Sprint 0, skeleton only). The v3.7 code
+Status: 4.0 is under construction. The v3.7 code
 lives in legacy_v37/ for reference while it is ported; that folder is not
 shipped and is not loaded. The released v3.7 stays on the main branch.
 
@@ -35,8 +35,11 @@ NODE_CLASS_MAPPINGS: dict = {}
 NODE_DISPLAY_NAME_MAPPINGS: dict = {}
 
 #: node id -> (module path relative to this package, class name, display name).
-#: Empty in Sprint 0; each sprint adds its nodes here.
-_NODE_MODULES: dict[str, tuple[str, str, str]] = {}
+#: Each sprint adds its nodes here.
+_NODE_MODULES: dict[str, tuple[str, str, str]] = {
+    "DMM_Locate": (".dmm.nodes.locate_gather", "DMMLocate", "DMM Locate"),
+    "DMM_Gather": (".dmm.nodes.locate_gather", "DMMGather", "DMM Gather"),
+}
 
 
 def _register_nodes() -> None:

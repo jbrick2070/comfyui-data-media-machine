@@ -1,0 +1,7 @@
+{"now": 1797665504.001
+,"aircraft":[
+{"hex":"4cc088","type":"adsb_icao_nt","r":"TWR","t":"TWR","alt_baro":"ground","lat":63.977028,"lon":-21.634246,"nic":11,"rc":8,"seen_pos":1.617,"version":0,"nac_p":11,"sil":2,"sil_type":"unknown","mlat":[],"tisb":[],"messages":92290,"seen":1.6,"rssi":-11.5,"dst":11.729,"dir":144.1}
+]
+,"resultCount": 1
+,"ptime": 0.018
+}

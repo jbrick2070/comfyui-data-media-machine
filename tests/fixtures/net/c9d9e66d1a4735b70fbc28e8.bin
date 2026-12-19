@@ -1,0 +1,1 @@
+{"type":"FeatureCollection","metadata":{"generated":1797665556000,"url":"https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&latitude=-33.8678&longitude=151.2073&maxradiuskm=300&minmagnitude=2.5&orderby=time&limit=50","title":"USGS Earthquakes","status":200,"api":"2.9.0","limit":50,"offset":1},"features":[]}

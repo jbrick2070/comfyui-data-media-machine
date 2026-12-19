@@ -28,3 +28,6 @@ Thumbs.db
 
 config.json
 .dmm_state/
+
+# Claude Code local state and agent worktrees
+.claude/
