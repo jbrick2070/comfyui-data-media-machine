@@ -1,0 +1,56 @@
+[project]
+name = "comfyui-data-media-machine"
+version = "4.0.0a0"
+description = "Type a place anywhere on Earth: ComfyUI gathers live cameras, weather, flights and hazards from free keyless feeds and cuts a short narrated local report video, all on your own GPU. Under construction for 4.0."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+# MUST be a STATIC list, kept in step with requirements.txt by hand (a test
+# checks). The Comfy Registry reads this literal field and does not evaluate
+# dynamic dependencies. Torch is deliberately absent: ComfyUI manages its own.
+# Each sprint adds only what its shipped code imports.
+dependencies = [
+    "numpy>=1.24",
+    "pillow>=10.0",
+]
+authors = [{ name = "Jeffrey A. Brick" }]
+keywords = ["comfyui", "comfyui-nodes", "comfyui-custom-node", "weather", "webcam", "data-visualization", "video-generation", "local-ai"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Video",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+]
+
+[project.urls]
+Repository = "https://github.com/jbrick2070/comfyui-data-media-machine"
+Issues = "https://github.com/jbrick2070/comfyui-data-media-machine/issues"
+
+[tool.comfy]
+PublisherId = "fluxus"
+DisplayName = "Data Media Machine"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --import-mode=importlib"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+extend-exclude = ["legacy_v37"]
+
+[tool.ruff.lint]
+# E/F: correctness. S: flake8-bandit security rules, which is what
+# `comfy node validate` and the registry scanner care about.
+select = ["E", "F", "S"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Dev-only, never shipped (.comfyignore): tests assert and the oracle runs git.
+"tests/**" = ["S101", "S603", "S607"]
+"scripts/**" = ["S603", "S607"]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
