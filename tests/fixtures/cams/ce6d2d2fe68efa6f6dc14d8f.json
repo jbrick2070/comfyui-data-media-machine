@@ -1,0 +1,10 @@
+{
+ "fetched_at": 1797665959.9751515,
+ "headers": {
+  "Content-Type": "application/json",
+  "Last-Modified": "Thu, 03 Dec 2026 00:27:28 GMT"
+ },
+ "origin": "recorded, trimmed to entries near the test place",
+ "status": 200,
+ "url": "https://cwwp2.dot.ca.gov/data/d8/cctv/cctvStatusD08.json"
+}

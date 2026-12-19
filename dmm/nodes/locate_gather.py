@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from ..contracts import T_BUNDLE, T_LOCATION
+from ..contracts import T_BUNDLE, T_LOCATION, T_SHOTS
 
 CATEGORY = "DataMediaMachine"
 
@@ -74,3 +74,45 @@ class DMMGather:
         bundle["run_id"] = new_run_id(location["name"])
         write_stage(bundle["run_id"], "gather", dict(bundle))
         return (bundle, summary(bundle))
+
+
+class DMMSceneSource:
+    """Pick the picture for each shot: live camera, satellite, or a labelled
+    scene drawn from data. The synthetic label cannot be turned off."""
+
+    CATEGORY = CATEGORY
+    FUNCTION = "run"
+    RETURN_TYPES = (T_SHOTS, T_BUNDLE, "STRING")
+    RETURN_NAMES = ("shots", "bundle", "summary")
+    DESCRIPTION = ("Nearest healthy public camera first. With none, the shot is drawn from the data and "
+                   "always labelled 'No live view nearby, scene drawn from data'.")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "bundle": (T_BUNDLE,),
+                "shots": ("INT", {"default": 3, "min": 1, "max": 6}),
+                "use_cameras": ("BOOLEAN", {"default": True}),
+                "use_satellite": ("BOOLEAN", {"default": True}),
+                "seed": ("INT", {"default": 0, "min": 0, "max": 2**31 - 1}),
+            }
+        }
+
+    @classmethod
+    def IS_CHANGED(cls, **_kwargs):
+        return time.time()  # camera frames change every minute
+
+    def run(self, bundle, shots, use_cameras, use_satellite, seed):
+        from ..record import write_stage
+        from ..scene import choose_scenes
+
+        shot_list, credits, notes = choose_scenes(bundle, n_shots=int(shots), use_cameras=bool(use_cameras),
+                                                  use_satellite=bool(use_satellite), seed=int(seed))
+        out = dict(bundle)
+        out["credits"] = list(bundle.get("credits", [])) + [c for c in credits if c not in bundle.get("credits", [])]
+        if bundle.get("run_id"):
+            write_stage(bundle["run_id"], "scenes", {"shots": shot_list, "credits": out["credits"], "notes": notes})
+        lines = [f"{s['shot_id']} {s['role']:6} {s['source_kind']:9} {s['label']}" for s in shot_list]
+        lines += [f"note: {n}" for n in notes]
+        return (shot_list, out, "\n".join(lines))

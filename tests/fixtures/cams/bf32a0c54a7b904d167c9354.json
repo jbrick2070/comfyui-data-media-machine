@@ -1,0 +1,9 @@
+{
+ "fetched_at": 1797665956.848532,
+ "headers": {
+  "Content-Type": "application/json"
+ },
+ "origin": "recorded",
+ "status": 200,
+ "url": "https://api.data.gov.sg/v1/transport/traffic-images"
+}

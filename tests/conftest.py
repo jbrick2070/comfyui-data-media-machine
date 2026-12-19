@@ -22,10 +22,7 @@ def state_dir(tmp_path):
     paths.set_state_dir_for_tests(None)
 
 
-@pytest.fixture
-def replay(monkeypatch):
-    """Answer every fetch from tests/fixtures/net; refuse real sockets; freeze
-    the provider clock at the recording time."""
+def _replay_from(folder: Path, monkeypatch):
     import socket
 
     from dmm import net
@@ -36,10 +33,31 @@ def replay(monkeypatch):
 
     monkeypatch.setattr(socket, "create_connection", _refuse)
     monkeypatch.setattr(socket.socket, "connect", _refuse)
-    with open(FIXTURES / "_recorded_at.json", encoding="utf-8") as fh:
+    with open(folder / "_recorded_at.json", encoding="utf-8") as fh:
         frozen = json.load(fh)["unix"]
-    net.set_replay(FIXTURES, "replay")
+    net.set_replay(folder, "replay")
     base.set_clock_for_tests(lambda: frozen)
-    yield frozen
+    return frozen
+
+
+@pytest.fixture
+def replay(monkeypatch):
+    """Answer every fetch from tests/fixtures/net; refuse real sockets; freeze
+    the provider clock at the recording time."""
+    from dmm import net
+    from dmm.providers import base
+
+    yield _replay_from(FIXTURES, monkeypatch)
+    net.set_replay(None)
+    base.set_clock_for_tests(None)
+
+
+@pytest.fixture
+def replay_cams(monkeypatch, state_dir):
+    """Camera and satellite fixtures (tests/fixtures/cams), fresh state dir."""
+    from dmm import net
+    from dmm.providers import base
+
+    yield _replay_from(REPO / "tests" / "fixtures" / "cams", monkeypatch)
     net.set_replay(None)
     base.set_clock_for_tests(None)

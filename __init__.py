@@ -39,6 +39,7 @@ NODE_DISPLAY_NAME_MAPPINGS: dict = {}
 _NODE_MODULES: dict[str, tuple[str, str, str]] = {
     "DMM_Locate": (".dmm.nodes.locate_gather", "DMMLocate", "DMM Locate"),
     "DMM_Gather": (".dmm.nodes.locate_gather", "DMMGather", "DMM Gather"),
+    "DMM_SceneSource": (".dmm.nodes.locate_gather", "DMMSceneSource", "DMM Scene Source"),
 }
 
 

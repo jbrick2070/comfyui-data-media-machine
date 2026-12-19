@@ -1,0 +1,307 @@
+"""Public camera adapters, found by distance.
+
+A camera is picked by (provider, id) only. The image address always comes
+from the provider's own station list, never from a node input, and must start
+with one of the adapter's ``image_prefixes`` (host allowlists alone are not
+enough where images sit on a shared host such as Amazon S3).
+
+Station lists are cached in the state dir for ``list_ttl_s`` seconds.
+"""
+from __future__ import annotations
+
+import json
+import math
+import time
+from dataclasses import asdict, dataclass
+from email.utils import parsedate_to_datetime
+from typing import ClassVar
+
+from .. import net, paths
+from ..geo import haversine_km
+from . import base
+from .feeds import _iso_to_unix
+
+
+@dataclass
+class Camera:
+    provider: str
+    id: str
+    name: str
+    lat: float
+    lon: float
+    image_url: str
+    view: str = ""
+    observed_at: float | None = None
+    distance_km: float = 0.0
+
+
+@dataclass
+class Frame:
+    camera: Camera
+    jpeg: bytes
+    observed_at: float | None
+
+
+class CameraNotFound(LookupError):
+    pass
+
+
+class CameraProvider:
+    id: ClassVar[str] = ""
+    name: ClassVar[str] = ""
+    hosts: ClassVar[tuple[str, ...]] = ()
+    image_prefixes: ClassVar[tuple[str, ...]] = ()
+    credit: ClassVar[str] = ""
+    bbox: ClassVar[tuple[float, float, float, float]] = (-90, -180, 90, 180)  # lat0, lon0, lat1, lon1
+    list_ttl_s: ClassVar[float] = 24 * 3600
+    headers: ClassVar[dict] = {}
+    timeout_s: ClassVar[float] = 15.0
+
+    # ---- implemented by each adapter ----
+    def fetch_list(self, lat: float, lon: float, radius_km: float) -> list[Camera]:
+        raise NotImplementedError
+
+    # ---- shared behaviour ----
+    def covers_point(self, lat: float, lon: float, margin_km: float = 0.0) -> bool:
+        lat0, lon0, lat1, lon1 = self.bbox
+        m = margin_km / 111.0
+        return lat0 - m <= lat <= lat1 + m and lon0 - m <= lon <= lon1 + m
+
+    def get_json(self, url: str):
+        data, _ = net.fetch_json(url, allowed_hosts=self.hosts, timeout=self.timeout_s, headers=dict(self.headers))
+        return data
+
+    def _cache_path(self, key: str):
+        return paths.sub_dir("cache", "cameras") / f"{self.id}_{key}.json"
+
+    def cameras(self, lat: float, lon: float, radius_km: float, cache_key: str = "all") -> list[Camera]:
+        path = self._cache_path(cache_key)
+        if path.exists() and base.now() - path.stat().st_mtime < self.list_ttl_s and self.list_ttl_s > 0:
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    return [Camera(**c) for c in json.load(fh)]
+            except (OSError, ValueError, TypeError):
+                pass
+        cams = self.fetch_list(lat, lon, radius_km)
+        if self.list_ttl_s > 0:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump([asdict(c) for c in cams], fh)
+        return cams
+
+    def list_near(self, lat: float, lon: float, radius_km: float) -> list[Camera]:
+        if not self.covers_point(lat, lon, margin_km=radius_km):
+            return []
+        out = []
+        for c in self.cameras(lat, lon, radius_km):
+            d = haversine_km(lat, lon, c.lat, c.lon)
+            if d <= radius_km:
+                c.distance_km = round(d, 2)
+                out.append(c)
+        return sorted(out, key=lambda c: c.distance_km)
+
+    def check_image_url(self, url: str) -> None:
+        if not any(url.startswith(p) for p in self.image_prefixes):
+            raise net.HostNotAllowed(f"{self.id}: image address is outside this provider's allowed paths")
+
+    def fetch_frame(self, camera: Camera) -> Frame:
+        if camera.provider != self.id:
+            raise CameraNotFound("camera belongs to another provider")
+        self.check_image_url(camera.image_url)
+        resp = net.fetch(camera.image_url, allowed_hosts=self.hosts, timeout=self.timeout_s,
+                         max_bytes=6 * 1024 * 1024, headers=dict(self.headers))
+        observed = camera.observed_at
+        lm = resp.headers.get("Last-Modified") or resp.headers.get("last-modified")
+        if lm:
+            try:
+                observed = parsedate_to_datetime(lm).timestamp()
+            except (TypeError, ValueError):
+                pass
+        return Frame(camera=camera, jpeg=resp.body, observed_at=observed)
+
+
+#: provider id -> adapter instance
+CAMERA_PROVIDERS: dict[str, CameraProvider] = {}
+
+
+def register_camera(cls: type[CameraProvider]) -> type[CameraProvider]:
+    if not cls.id or not cls.hosts or not cls.image_prefixes:
+        raise ValueError(f"{cls.__name__} must set id, hosts and image_prefixes")
+    for prefix in cls.image_prefixes:
+        host = prefix.split("/")[2]
+        if not prefix.startswith("https://") or host not in cls.hosts:
+            raise ValueError(f"{cls.__name__}: image prefix {prefix} is not on its host list")
+    CAMERA_PROVIDERS[cls.id] = cls()
+    return cls
+
+
+def cameras_near(lat: float, lon: float, radius_km: float) -> tuple[list[Camera], list[str]]:
+    """Every camera within the radius, nearest first, plus per-provider errors."""
+    found, errors = [], []
+    for prov in CAMERA_PROVIDERS.values():
+        try:
+            found.extend(prov.list_near(lat, lon, radius_km))
+        except Exception as exc:  # a broken list never stops the run
+            errors.append(f"{prov.id}: {paths.redact(str(exc))}")
+    return sorted(found, key=lambda c: c.distance_km), errors
+
+
+# ---------------------------------------------------------------------------
+# United States: Caltrans CCTV (California)
+# ---------------------------------------------------------------------------
+@register_camera
+class Caltrans(CameraProvider):
+    id = "caltrans"
+    name = "Caltrans"
+    hosts = ("cwwp2.dot.ca.gov",)
+    image_prefixes = ("https://cwwp2.dot.ca.gov/data/",)
+    credit = "Traffic cameras: Caltrans"
+    bbox = (32.4, -124.6, 42.1, -114.0)
+    #: approximate district centres, to fetch only the lists that can matter
+    DISTRICTS = {1: (40.8, -124.0), 2: (40.9, -121.6), 3: (39.2, -121.3), 4: (37.7, -122.2),
+                 5: (35.6, -120.9), 6: (36.4, -119.4), 7: (34.1, -118.3), 8: (34.4, -116.4),
+                 9: (37.0, -118.2), 10: (37.9, -120.5), 11: (32.9, -116.6), 12: (33.7, -117.8)}
+
+    def districts_near(self, lat: float, lon: float, radius_km: float) -> list[int]:
+        return [d for d, (dlat, dlon) in self.DISTRICTS.items()
+                if haversine_km(lat, lon, dlat, dlon) <= radius_km + 220]
+
+    def cameras(self, lat, lon, radius_km, cache_key="all"):
+        out = []
+        for d in self.districts_near(lat, lon, radius_km):
+            self._district = d
+            out.extend(super().cameras(lat, lon, radius_km, cache_key=f"d{d:02d}"))
+        return out
+
+    def fetch_list(self, lat, lon, radius_km):
+        d = self._district
+        data = self.get_json(f"https://cwwp2.dot.ca.gov/data/d{d}/cctv/cctvStatusD{d:02d}.json")
+        cams = []
+        for row in data.get("data") or []:
+            c = row.get("cctv") or {}
+            if str(c.get("inService", "")).lower() != "true":
+                continue
+            loc = c.get("location") or {}
+            url = ((c.get("imageData") or {}).get("static") or {}).get("currentImageURL") or ""
+            try:
+                la, lo = float(loc["latitude"]), float(loc["longitude"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not url.startswith(self.image_prefixes[0]):
+                continue
+            cams.append(Camera(provider=self.id, id=f"d{d}-{c.get('index')}", name=loc.get("locationName") or "",
+                               lat=la, lon=lo, image_url=url, view=loc.get("direction") or ""))
+        return cams
+
+
+# ---------------------------------------------------------------------------
+# Finland: Fintraffic Digitraffic weather cameras
+# ---------------------------------------------------------------------------
+@register_camera
+class Digitraffic(CameraProvider):
+    id = "digitraffic"
+    name = "Fintraffic Digitraffic"
+    hosts = ("tie.digitraffic.fi", "weathercam.digitraffic.fi")
+    image_prefixes = ("https://weathercam.digitraffic.fi/",)
+    credit = "Weather cameras: Fintraffic / digitraffic.fi (CC BY 4.0)"
+    bbox = (59.3, 19.0, 70.2, 31.7)
+    headers = {"Digitraffic-User": "DataMediaMachine"}
+
+    def fetch_list(self, lat, lon, radius_km):
+        data = self.get_json("https://tie.digitraffic.fi/api/weathercam/v1/stations")
+        cams = []
+        for f in data.get("features") or []:
+            p, g = f.get("properties") or {}, (f.get("geometry") or {}).get("coordinates") or []
+            if len(g) < 2 or p.get("collectionStatus") != "GATHERING":
+                continue
+            for preset in p.get("presets") or []:
+                if not preset.get("inCollection"):
+                    continue
+                pid = str(preset.get("id", ""))
+                if not pid.isalnum():
+                    continue
+                cams.append(Camera(provider=self.id, id=pid, name=p.get("name") or pid, lat=float(g[1]),
+                                   lon=float(g[0]), image_url=f"https://weathercam.digitraffic.fi/{pid}.jpg"))
+        return cams
+
+
+# ---------------------------------------------------------------------------
+# Singapore: LTA traffic images via data.gov.sg
+# ---------------------------------------------------------------------------
+@register_camera
+class DataGovSg(CameraProvider):
+    id = "data_gov_sg"
+    name = "LTA via data.gov.sg"
+    hosts = ("api.data.gov.sg", "images.data.gov.sg")
+    image_prefixes = ("https://images.data.gov.sg/api/traffic-images/",)
+    credit = "Traffic images: LTA via data.gov.sg (Singapore Open Data Licence)"
+    bbox = (1.15, 103.55, 1.50, 104.15)
+    list_ttl_s = 60  # image addresses rotate every minute
+
+    def fetch_list(self, lat, lon, radius_km):
+        data = self.get_json("https://api.data.gov.sg/v1/transport/traffic-images")
+        cams = []
+        for item in (data.get("items") or [])[:1]:
+            for c in item.get("cameras") or []:
+                loc = c.get("location") or {}
+                url = c.get("image") or ""
+                if not url.startswith(self.image_prefixes[0]) or loc.get("latitude") is None:
+                    continue
+                cams.append(Camera(provider=self.id, id=str(c.get("camera_id")), name=f"LTA camera {c.get('camera_id')}",
+                                   lat=float(loc["latitude"]), lon=float(loc["longitude"]), image_url=url,
+                                   observed_at=_iso_to_unix(c.get("timestamp"))))
+        return cams
+
+
+# ---------------------------------------------------------------------------
+# United Kingdom: Transport for London JamCams
+# ---------------------------------------------------------------------------
+@register_camera
+class TflJamCams(CameraProvider):
+    id = "tfl_jamcams"
+    name = "Transport for London"
+    hosts = ("api.tfl.gov.uk", "s3-eu-west-1.amazonaws.com")
+    image_prefixes = ("https://s3-eu-west-1.amazonaws.com/jamcams.tfl.gov.uk/",)
+    credit = "Powered by TfL Open Data"
+    bbox = (51.25, -0.62, 51.75, 0.35)
+
+    def fetch_list(self, lat, lon, radius_km):
+        data = self.get_json("https://api.tfl.gov.uk/Place/Type/JamCam")
+        cams = []
+        for c in data or []:
+            props = {p.get("key"): p.get("value") for p in c.get("additionalProperties") or []}
+            url = props.get("imageUrl") or ""
+            if str(props.get("available", "true")).lower() != "true" or not url.startswith(self.image_prefixes[0]):
+                continue
+            if c.get("lat") is None or c.get("lon") is None:
+                continue
+            cams.append(Camera(provider=self.id, id=str(c.get("id")), name=c.get("commonName") or "",
+                               lat=float(c["lat"]), lon=float(c["lon"]), image_url=url, view=props.get("view") or ""))
+        return cams
+
+
+# ---------------------------------------------------------------------------
+# Wide shot anywhere: NASA GIBS true colour
+# ---------------------------------------------------------------------------
+GIBS_HOSTS = ("gibs.earthdata.nasa.gov",)
+GIBS_CREDIT = "Satellite imagery: NASA GIBS / Worldview"
+#: Tried in order. MODIS Terra and SNPP layers came back empty for 2026 dates
+#: when checked on 2026-12-19; NOAA-20 answered.
+GIBS_LAYERS = ("VIIRS_NOAA20_CorrectedReflectance_TrueColor", "VIIRS_NOAA21_CorrectedReflectance_TrueColor",
+               "VIIRS_SNPP_CorrectedReflectance_TrueColor")
+
+
+def gibs_url(lat: float, lon: float, day: str, half_km: float = 60.0, width: int = 1280, height: int = 736,
+             layer: str = GIBS_LAYERS[0]) -> str:
+    """WMS GetMap for a true-colour tile around a point (EPSG:4326, lat-lon order)."""
+    dlat = half_km / 111.0 * height / width
+    dlon = half_km / (111.0 * max(0.1, math.cos(math.radians(lat))))
+    bbox = f"{lat - dlat:.4f},{lon - dlon:.4f},{lat + dlat:.4f},{lon + dlon:.4f}"
+    return ("https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0"
+            f"&LAYERS={layer}&STYLES=&FORMAT=image/jpeg&CRS=EPSG:4326&BBOX={bbox}"
+            f"&WIDTH={width}&HEIGHT={height}&TIME={day}")
+
+
+def gibs_day(now: float | None = None) -> str:
+    """Yesterday (UTC): today's daily composite is often incomplete."""
+    t = (now if now is not None else base.now()) - 86400
+    return time.strftime("%Y-%m-%d", time.gmtime(t))
