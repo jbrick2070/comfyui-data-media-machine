@@ -85,7 +85,8 @@
    },
    "title": "DMM Gather",
    "widgets_values": [
-    30
+    30,
+    true
    ]
   },
   {

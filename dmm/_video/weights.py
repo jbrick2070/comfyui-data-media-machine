@@ -4,8 +4,8 @@ Source of truth: ComfyUI-OldTimeRadio ``scripts/otr_fetch_lane_weights.py``
 (lanes ``ltx25_16gb`` / ``ltx25_24gb`` / ``ltx_8gb``), ``scripts/otr_provision.py``
 and ``scripts/_otr_headless_model_paths.yaml`` at OTR commit
 b6d272690984006dfaf44fa4ed09083434b81ee1. Sizes and SHA-256 digests are copied
-from there; ``TO_PIN`` marks a file OTR never pinned (its size was read from the
-Hugging Face Hub on 2026-12-19, its digest is still owed).
+from there. ``t5xxl_fp16.safetensors``, which OTR never pinned, was pinned from
+the Hugging Face Hub on 2026-12-19. ``TO_PIN`` is kept for future entries.
 
 This module never downloads anything. ``require_files`` only looks at the disk
 and raises :class:`~dmm._video.errors.ModelFilesMissing`, whose message tells
@@ -108,8 +108,9 @@ WEIGHTS = {
         ModelFile(
             name="t5xxl_fp16.safetensors",
             subfolder="text_encoders", size=9_787_841_024,
-            sha256=TO_PIN,
-            repo="comfyanonymous/flux_text_encoders", revision="main",
+            sha256="6e480b09fae049a72d2a8c5fbccb8d3e92febeb233bbe9dfe7256958a9167635",
+            repo="comfyanonymous/flux_text_encoders",
+            revision="6af2a98e3f615bdfa612fbd85da93d1ed5f69ef5",
             repo_path="t5xxl_fp16.safetensors",
             folder_keys=("text_encoders", "clip")),
     ),

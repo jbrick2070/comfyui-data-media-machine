@@ -83,3 +83,24 @@ Each requirement is tagged with what 4.0 does with it:
 * The root `__init__.py` is an empty 4.0 skeleton that registers no nodes yet.
 * Added `pyproject.toml` (static dependencies), `requirements.txt`,
   `.comfyignore`, the registry oracle copied from OTR, ruff security rules and CI.
+
+## 8. Where 4.0 stands (Sprints 1 to 6)
+
+| Plan item | State | Where |
+|---|---|---|
+| Any place on Earth, offline lookup first | done, tested offline | `dmm/geo.py`, `dmm/data/` |
+| Seven data lanes, hard deadline, no invented data | done, tested offline | `dmm/providers/feeds.py`, `dmm/gather.py` |
+| Cameras with frame health checks, satellite and drawn fallback with labels | done, tested offline | `dmm/providers/cameras.py`, `dmm/camera_health.py`, `dmm/scene.py` |
+| Script from data, number-guarded Qwen rewrite | done; rewrite not run on a GPU | `dmm/distill.py`, `dmm/llm/` |
+| Kokoro voice | done; real synthesis checked from provisioned files on CPU | `dmm/voice/` |
+| LTX-2.5 16gb / 24gb, LTX-Video 8gb_lite | ported from OTR; not run on a GPU | `dmm/_video/` |
+| Labels, credits, music bed, A/V-checked mux | done, tested with ffmpeg | `dmm/hud.py`, `dmm/music.py`, `dmm/assemble/` |
+| Example workflow per tier, stage VRAM log, soak script | done; soak not yet run | `example_workflows/`, `dmm/stagelog.py`, `scripts/dmm_soak.py` |
+| Pinned provisioning, ungated sources only | done; Kokoro fetch verified | `scripts/dmm_provision.py`, `dmm/model_pins.py`, `dmm/_video/weights.py` |
+| Registry checklist as tests | done | `tests/test_hygiene.py`, `tests/test_sprint6_release.py` |
+
+Left out by design: MiniMax H3 (license needs written permission), MusicGen
+(CC BY-NC weights), Z-Image Turbo stills (drawn scenes use Pillow for now).
+
+Still owed before a 4.0.0 tag: a soak run on the RTX 5080 for each tier,
+checking VRAM peaks and the Qwen load, and running the graph inside ComfyUI.

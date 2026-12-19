@@ -37,7 +37,3 @@ class DMMRender:
         with stage("render_" + tier):
             clips = render_shots(list(shots or []), tier, int(seed))
         return (clips,)
-
-
-NODE_CLASS_MAPPINGS = {"DMMRender": DMMRender}
-NODE_DISPLAY_NAME_MAPPINGS = {"DMMRender": "DMM Render"}

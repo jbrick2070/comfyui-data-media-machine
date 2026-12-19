@@ -59,6 +59,8 @@ class DMMGather:
                 "location": (T_LOCATION,),
                 "deadline_s": ("INT", {"default": 30, "min": 5, "max": 120,
                                        "tooltip": "Hard limit for the whole gather stage"}),
+                "include_flights": ("BOOLEAN", {"default": True, "tooltip":
+                                    "The flight feeds allow non-commercial use only. Turn off for commercial work."}),
             }
         }
 
@@ -66,11 +68,15 @@ class DMMGather:
     def IS_CHANGED(cls, **_kwargs):
         return time.time()  # always fetch fresh data
 
-    def run(self, location, deadline_s):
+    def run(self, location, deadline_s, include_flights=True):
         from ..gather import gather, summary
+        from ..providers import base
         from ..record import new_run_id, write_stage
 
-        bundle = gather(location, deadline_s=float(deadline_s))
+        lanes = None if include_flights else [ln for ln in base.lanes() if ln != "flights"]
+        bundle = gather(location, lanes=lanes, deadline_s=float(deadline_s))
+        if not include_flights:
+            bundle["lanes"]["flights"] = base.unavailable("flights", "", "turned off")
         bundle["run_id"] = new_run_id(location["name"])
         write_stage(bundle["run_id"], "gather", dict(bundle))
         from ..stagelog import set_current_run

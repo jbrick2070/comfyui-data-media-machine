@@ -251,7 +251,7 @@ class GdacsHazards(Provider):
     id = "gdacs"
     lane = "hazards"
     hosts = ("www.gdacs.org",)
-    credit = ""
+    credit = "Hazards: GDACS (European Commission JRC)"
     max_age_s = float("inf")
     timeout_s = 15.0
     NEAR_KM = 1000.0
