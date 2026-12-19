@@ -50,6 +50,10 @@ ignore = ["E501"]
 # Dev-only, never shipped (.comfyignore): tests assert and the oracle runs git.
 "tests/**" = ["S101", "S603", "S607"]
 "scripts/**" = ["S603", "S607"]
+# Copied verbatim from Old-Time Radio; kept identical so they can be re-synced.
+# S110: deliberate best-effort cleanup. S324: sha1 only names temp files.
+"dmm/_shared/**" = ["S110", "S324", "F401"]
+"dmm/_video/**" = ["S110", "S324", "F401"]
 
 [build-system]
 requires = ["setuptools>=68.0"]
