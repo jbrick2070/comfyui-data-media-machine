@@ -1,0 +1,400 @@
+# Copied from ComfyUI-OldTimeRadio nodes/_otr_video_engines/wan_shared.py at OTR commit b6d272690984006dfaf44fa4ed09083434b81ee1 (2026-12-19).
+# Changes for DMM: kept the ffprobe silent-clip proof and the init-image mixin only; dropped segment assembly, the *_DIR env resolver and OTR's models-root probe; staged stills are named dmm_ltx_init_*; imports point at dmm._shared.
+"""Shared PURE helpers for the in-process LTX adapters.
+
+* the module-level silent-clip-contract functions (``_parse_fps`` /
+  ``ffprobe_clip_fields`` / ``ffprobe_counted_frames`` /
+  ``validate_silent_clip_contract``) -- engine-agnostic ffprobe proof of the
+  emitted mp4's colour/stream contract; and
+* :class:`WanInitImageMixin` -- the pure init-image staging (no silent
+  stretch), aspect resolution, canvas dims, the deterministic render request
+  and the offline model-file resolver.
+
+Cold-import clean: module scope imports only the stdlib + motion_common
+(itself dep-free). Pillow / ffprobe / wrapper_bridge are imported LAZILY inside
+the functions, never here. UTF-8, no BOM, ASCII-only source.
+"""
+from __future__ import annotations
+
+import os
+
+from . import motion_common as _MC
+
+
+# --------------------------------------------------------------------------- #
+# M7 silent-clip contract proof (GO_FORWARD 4A) -- ffprobe the emitted mp4 and
+# PROVE the color/stream contract before the mux trusts the self-declared dict.
+# Module-level + engine-agnostic; every adapter that renders a silent clip
+# reuses the SAME proof.
+# --------------------------------------------------------------------------- #
+def _parse_fps(rate):
+    """An ffprobe ``num/den`` frame-rate string -> rounded int fps (0 if
+    unparseable / zero denominator).
+
+    THE RULE MOVED, THE NAME DID NOT. This repo had grown the same rational
+    parse in at least three places and fixed it three times; it now lives once,
+    at the shared ffprobe boundary. The clip-contract tests pin it here by name.
+    """
+    from .._shared.ffprobe import parse_fps_int
+    return parse_fps_int(rate)
+
+
+def ffprobe_clip_fields(path, *, ffprobe="ffprobe"):
+    """Probe a clip's stream + color contract (read-only). Returns
+    ``{codec_types, video_codec, pix_fmt, color_space, color_primaries,
+    color_transfer, fps, width, height, nb_frames}``. Raises a NAMED
+    GraphExecutionError on an ffprobe failure (a missing ffprobe is a broken
+    install, same class as the encoder's missing-ffmpeg).
+
+    EVERY ffprobe failure, and that is now literally true -- a deliberate call,
+    2026-08-23, not a side effect of the order-8 move. This function has always
+    DOCUMENTED the sentence above, and for two shapes it did not honour it: a
+    truncated or garbled JSON body escaped as a raw ``json.JSONDecodeError``,
+    and any ``OSError`` that was not ``FileNotFoundError`` (a permission block,
+    a corrupt binary) escaped raw as well. Both now arrive as
+    GraphExecutionError like every other probe failure. The ONLY observable
+    consequence is the label ``render_driver.classify_failure`` writes into the
+    RenderError text and the log line -- ``invalid_dag`` instead of
+    ``crash_before_load``. It changes no control flow: ``render_shot`` raises
+    LOUD on any exception under the 2026-06-16 no-fallbacks directive, and the
+    render path has no retry for a label to steer.
+    A function that documents one contract and keeps two exits out of it is a
+    trap for the next reader; consistency with its own docstring is worth more
+    than an accidental label.
+
+    ``width``/``height`` joined the query for multi-clip coverage chunk 6
+    (2026-07-26). They cost nothing -- they come out of the SAME stream read --
+    and the assembler needs them: segments of one beat that differ in canvas
+    concatenate into a clip that changes size partway through, which no
+    downstream consumer expects and the mux will not tell you about. They are
+    absent from an audio-only stream, so they read as 0 rather than raising.
+
+    ``nb_frames`` joined on the same terms (2026-07-28) and is the MUXER'S OWN
+    count -- what ffmpeg recorded having written, read straight out of the
+    container header. It is NOT a frame count in the sense below: nothing is
+    decoded, so it costs nothing here, and on a CONCATENATED file it can
+    disagree with the picture data (which is the whole reason
+    :func:`assemble_beat_segments` decodes instead). On a clip written by ONE
+    ffmpeg pass it answers exactly one question -- did the muxer write what it
+    was piped -- which is what the encoder boundary needs. ``None`` when the
+    container carries no count.
+
+    This helper still deliberately does NOT count frames: it runs on EVERY
+    emitted clip, and counting means decoding. Use
+    :func:`ffprobe_counted_frames` at the assembly boundary, where the cost is
+    paid once and the truth matters."""
+    from .._shared import ffprobe as _ffp
+
+    from . import wrapper_bridge as _wb
+    try:
+        data = _ffp.probe_json(
+            path,
+            "stream=codec_type,codec_name,pix_fmt,color_primaries,"
+            "color_transfer,color_space,avg_frame_rate,r_frame_rate,"
+            "width,height,nb_frames",
+            ffprobe=ffprobe)
+    except _ffp.FFprobeMissing as exc:
+        # A missing ffprobe is a broken install, same class as the encoder's
+        # missing ffmpeg -- and this engine still says so in its own voice.
+        raise _wb.GraphExecutionError("ffprobe not found: %s" % exc)
+    except _ffp.FFprobeError as exc:
+        raise _wb.GraphExecutionError("%s" % exc)
+    streams = data.get("streams") or []
+    vids = [s for s in streams if s.get("codec_type") == "video"]
+    v = vids[0] if vids else {}
+    rate = v.get("avg_frame_rate") or v.get("r_frame_rate")
+    try:
+        # ffprobe reports it as a STRING, or as "N/A" / omits it entirely for
+        # a container that does not record one. None means "no count here",
+        # never zero -- an unreadable count is not an empty clip.
+        nb_frames = int(v["nb_frames"])
+    except (KeyError, TypeError, ValueError):
+        nb_frames = None
+    return {
+        "codec_types": [s.get("codec_type") for s in streams],
+        "video_codec": v.get("codec_name"),
+        "pix_fmt": v.get("pix_fmt"),
+        "color_space": v.get("color_space"),
+        "color_primaries": v.get("color_primaries"),
+        "color_transfer": v.get("color_transfer"),
+        "fps": _parse_fps(rate),
+        "width": int(v.get("width") or 0),
+        "height": int(v.get("height") or 0),
+        "nb_frames": nb_frames,
+    }
+
+
+def ffprobe_counted_frames(path, *, ffprobe="ffprobe"):
+    """The DECODED frame count of ``path`` -- the only count that cannot lie.
+
+    Multi-clip coverage chunk 6 (2026-07-26). A container's ``nb_frames``
+    header is metadata: it is what the muxer WROTE, not what a decoder will
+    read back, and a concatenated clip can carry a header that disagrees with
+    its own picture data. Once a beat is assembled from several rendered
+    segments, "did the assembly produce exactly the frames the plan promised"
+    is the whole question, and a header cannot answer it. ``-count_frames``
+    decodes and counts.
+
+    THIS IS EXPENSIVE BY DESIGN -- it decodes the file. Call it at the
+    assembly/verification boundary, once per assembled beat. Never per clip in
+    the render loop; :func:`ffprobe_clip_fields` is the cheap per-clip probe.
+
+    Raises a NAMED GraphExecutionError when ffprobe is missing, fails, or
+    reports something that is not a frame count. It never guesses: an
+    unreadable count is a failed verification, not a zero.
+
+    An ``OSError`` that is not ``FileNotFoundError`` -- a permission block, a
+    corrupt binary -- arrives as GraphExecutionError like every other probe
+    failure, for the reason set out at length in :func:`ffprobe_clip_fields`.
+    """
+    from .._shared import ffprobe as _ffp
+
+    from . import wrapper_bridge as _wb
+    # probe_json since 2026-09-11 -- it was probe_raw, so that this function
+    # could name THE FRAME-COUNT PROBE in every refusal without a nested
+    # boundary message inside its own. That message is now worth carrying:
+    # on a cold install with no ffprobe, probe_json reads the file through
+    # PyAV and DECODES the count itself, and its refusals say which backend
+    # was missing. The query is unchanged, flag for flag.
+    #
+    # WHY THE REFUSALS SAY "the frame-count probe" AND NOT THE FLAG (2026-09-04):
+    # an error message that quotes a shell command reads as one to anyone
+    # grepping a log for commands, so the message names the probe instead.
+    # The flag itself is RIGHT HERE in the query and is untouched -- tests
+    # assert it -- so nothing about what runs has changed, only what the
+    # error text calls it.
+    try:
+        data = _ffp.probe_json(
+            path, "stream=nb_read_frames", select_streams="v:0",
+            extra_args=("-count_frames",), ffprobe=ffprobe)
+    except _ffp.FFprobeMissing as exc:
+        raise _wb.GraphExecutionError("ffprobe not found: %s" % exc)
+    except _ffp.FFprobeError as exc:
+        # A non-zero exit, unreadable output, or -- with no binary -- a file
+        # PyAV could not read: every one a FAILED VERIFICATION, named.
+        raise _wb.GraphExecutionError(
+            "the frame-count probe failed for %r: %s" % (path, exc))
+    streams = data.get("streams") or []
+    if not streams:
+        raise _wb.GraphExecutionError(
+            "the frame-count probe found NO video stream in %r -- there is "
+            "nothing to count, so the assembled beat cannot be verified" % path)
+    raw = streams[0].get("nb_read_frames")
+    try:
+        counted = int(raw)
+    except (TypeError, ValueError):
+        raise _wb.GraphExecutionError(
+            "the frame-count probe reported nb_read_frames=%r for %r, which is "
+            "not a count. NO GUESS -- an unreadable count is a failed "
+            "verification, not a zero." % (raw, path))
+    if counted < 0:
+        raise _wb.GraphExecutionError(
+            "the frame-count probe reported %d frames for %r" % (counted, path))
+    return counted
+
+
+def validate_silent_clip_contract(fields, expected_fps):
+    """PURE: assert a probed clip honours the OTR silent-clip contract -- EXACTLY
+    one video stream, NO audio (V-1), h264 / yuv420p / bt709 colorspace, and the
+    engine fps. The primaries/transfer tags are asserted only when ffprobe
+    surfaces them (libx264 + yuv420p reliably reports colorspace, not always the
+    primaries/transfer); ``unknown`` counts as unset. Raises GraphExecutionError
+    NAMED on any mismatch."""
+    from . import wrapper_bridge as _wb
+    types = list(fields.get("codec_types") or [])
+    if "audio" in types:
+        raise _wb.GraphExecutionError(
+            "silent-clip contract: clip carries an AUDIO stream (V-1: only the "
+            "mux adds audio); streams=%r" % types)
+    if types.count("video") != 1:
+        raise _wb.GraphExecutionError(
+            "silent-clip contract: expected EXACTLY one video stream, got %r"
+            % types)
+    checks = (("video_codec", "h264"), ("pix_fmt", "yuv420p"),
+              ("color_space", "bt709"))
+    for key, want in checks:
+        got = fields.get(key)
+        if got != want:
+            raise _wb.GraphExecutionError(
+                "silent-clip contract: %s=%r, expected %r" % (key, got, want))
+    for key in ("color_primaries", "color_transfer"):
+        got = fields.get(key)
+        if got and got not in ("bt709", "unknown"):
+            raise _wb.GraphExecutionError(
+                "silent-clip contract: %s=%r, expected bt709 or unset" % (key, got))
+    fps = int(fields.get("fps") or 0)
+    if fps != int(expected_fps):
+        raise _wb.GraphExecutionError(
+            "silent-clip contract: fps=%r, expected %r" % (fps, int(expected_fps)))
+
+
+# --------------------------------------------------------------------------- #
+# Pure init-image / aspect / dims / clip helpers shared by both Wan engines.
+# No loaders, no node candidates, no graph -- those stay per-engine (4A CUT).
+# --------------------------------------------------------------------------- #
+class WanInitImageMixin:
+    """Mixin of the PURE Wan helpers both engines share. CPU-testable; no heavy
+    import. Subclasses provide ``name`` / ``family`` / ``target_fps`` and the
+    loader+graph methods."""
+
+    # ---- offline model-file resolution ----
+    def _resolve_model_file_by_token(self, categories, name):
+        """Where the LOADER would find ``name``: ComfyUI ``folder_paths`` first
+        (honours extra_model_paths.yaml), then the standard
+        ``<ComfyUI>/models/<category>/`` layout. Returns ``None`` when absent
+        everywhere. No runtime fetch -- a missing file is fail-closed, never
+        silently downloaded."""
+        for category in categories:
+            try:
+                import folder_paths            # ComfyUI runtime only
+                hit = folder_paths.get_full_path(category, name)
+                if hit:
+                    return hit
+            except Exception:                   # noqa: BLE001 -- no ComfyUI (tests)
+                pass
+            cand = os.path.join(self._comfy_root(), "models", category, name)
+            if os.path.exists(cand):
+                return cand
+        return None
+
+    # ---- init image ----
+    def _init_image_ref(self, request):
+        """The init image path from ``asset_refs{init_image}`` (or "")."""
+        get = request.get if isinstance(request, dict) else (
+            lambda k, d=None: getattr(request, k, d))
+        assets = get("asset_refs") or {}
+        if isinstance(assets, dict):
+            return assets.get("init_image") or ""
+        return ""
+
+    def _aspect_plan(self, request):
+        """The pad / crop / fit transform mapping the init image into the canvas
+        with ONE uniform scale (never a stretch, pre-mortem N9). Returns ``None``
+        when the canvas or init dims are absent (the GPU smoke probes the real
+        init dims), but still validates the policy token fail-closed."""
+        get = request.get if isinstance(request, dict) else (
+            lambda k, d=None: getattr(request, k, d))
+        canvas = get("canvas") or {}
+        c_get = canvas.get if isinstance(canvas, dict) else (
+            lambda k, d=None: getattr(canvas, k, d))
+        dst_w = int(c_get("w", 0) or 0)
+        dst_h = int(c_get("h", 0) or 0)
+        policy = (c_get("aspect_policy", _MC.DEFAULT_ASPECT_POLICY)
+                  or _MC.DEFAULT_ASPECT_POLICY)
+        src_w = int(get("init_w", 0) or 0)
+        src_h = int(get("init_h", 0) or 0)
+        if min(dst_w, dst_h, src_w, src_h) <= 0:
+            _MC.assert_aspect_policy(policy)     # validate the token even unsized
+            return None
+        return _MC.resolve_aspect_transform(src_w, src_h, dst_w, dst_h, policy)
+
+    def _aspect_policy(self, request):
+        """The canvas aspect policy (default ``pad``); fail-closed on an unknown
+        token (an implicit stretch is forbidden, N9)."""
+        get = request.get if isinstance(request, dict) else (
+            lambda k, d=None: getattr(request, k, d))
+        canvas = get("canvas") or {}
+        c_get = canvas.get if isinstance(canvas, dict) else (
+            lambda k, d=None: getattr(canvas, k, d))
+        policy = (c_get("aspect_policy", _MC.DEFAULT_ASPECT_POLICY)
+                  or _MC.DEFAULT_ASPECT_POLICY)
+        _MC.assert_aspect_policy(policy)
+        return policy
+
+    def _dims(self, request):
+        """(width, height) from the request canvas (landscape default 832x480)."""
+        get = request.get if isinstance(request, dict) else (
+            lambda k, d=None: getattr(request, k, d))
+        canvas = get("canvas") or {}
+        c_get = canvas.get if isinstance(canvas, dict) else (
+            lambda k, d=None: getattr(canvas, k, d))
+        return int(c_get("w", 0) or 0) or 832, int(c_get("h", 0) or 0) or 480
+
+    def _staged_init_name(self, request, width, height):
+        """S7: the staged init-image basename, unique per (shot, seed, dims) yet
+        DETERMINISTIC for a given (shot, seed) so the render-twice determinism
+        contract (V-7) holds. Shared prefix ``dmm_ltx_init_`` -- shot+seed+dims
+        keep staged stills from clobbering each other."""
+        import re
+        get = request.get if isinstance(request, dict) else (
+            lambda k, d=None: getattr(request, k, d))
+        shot = str(get("shot_id") or get("request_id") or "wan")
+        seeds = get("seed_bundle") or {}
+        seed = (seeds.get("request_seed") if isinstance(seeds, dict)
+                else getattr(seeds, "request_seed", 0)) or 0
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", shot)[:48]
+        return "dmm_ltx_init_%s_s%d_%dx%d.png" % (
+            safe, int(seed), int(width), int(height))
+
+    def _materialize_init_image(self, request, src_path, width, height):
+        """Pad / crop the init image into the (width, height) canvas with ONE
+        uniform scale per the aspect policy (N9: never a silent stretch), then
+        stage the DERIVED width x height image under a per-shot/seed name (S7) and
+        return its basename. Uses the TRUE on-disk dims. Pillow is REQUIRED (S10):
+        a missing Pillow OR an unreadable source fails LOUD. Fail-closed NAMED on a
+        missing source."""
+        from . import wrapper_bridge as _wb
+        if not src_path or not os.path.exists(src_path):
+            raise _wb.GraphExecutionError(
+                "%s init image missing: %r" % (self.name, src_path))
+        policy = self._aspect_policy(request)
+        try:
+            from PIL import Image
+        except ImportError as exc:               # S10: Pillow is mandatory
+            raise _wb.GraphExecutionError(
+                "%s requires Pillow to materialize the init image into the canvas "
+                "without a silent stretch (N9); install Pillow (%s)"
+                % (self.name, exc))
+        try:
+            img = Image.open(src_path).convert("RGB")
+        except Exception as exc:                 # noqa: BLE001 -- unreadable source
+            raise _wb.GraphExecutionError(
+                "%s init image %r is unreadable (S10: no silent raw-stage "
+                "fallback): %s" % (self.name, src_path, exc))
+        sw, sh = img.size
+        plan = _MC.resolve_aspect_transform(sw, sh, int(width), int(height), policy)
+        resized = img.resize((plan["scaled_w"], plan["scaled_h"]), Image.LANCZOS)
+        if policy == "crop":
+            cx, cy = plan["crop_x"], plan["crop_y"]
+            canvas = resized.crop((cx, cy, cx + int(width), cy + int(height)))
+        else:                                    # pad | fit -> black letter/pillarbox
+            canvas = Image.new("RGB", (int(width), int(height)), (0, 0, 0))
+            canvas.paste(resized, (plan["pad_x"], plan["pad_y"]))
+        dst_dir = _wb.comfy_input_dir()
+        os.makedirs(dst_dir, exist_ok=True)
+        name = self._staged_init_name(request, width, height)
+        canvas.save(os.path.join(dst_dir, name))
+        return name
+
+    def _build_render_request(self, request):
+        """Pure: the normalized inference request the Wan wrapper consumes.
+        Deterministic (seed + aspect plan flow straight through) -- the
+        render-twice determinism contract (V-7)."""
+        get = request.get if isinstance(request, dict) else (
+            lambda k, d=None: getattr(request, k, d))
+        timing = get("timing") or {}
+        t_get = timing.get if isinstance(timing, dict) else (
+            lambda k, d=None: getattr(timing, k, d))
+        seeds = get("seed_bundle") or {}
+        s_get = seeds.get if isinstance(seeds, dict) else (
+            lambda k, d=None: getattr(seeds, k, d))
+        return {
+            "init_image": self._init_image_ref(request),
+            "fps": int(self.target_fps),
+            "target_frame_count": int(t_get("target_frame_count", 0) or 0),
+            "seed": int(s_get("request_seed", 0) or 0),
+            "aspect_plan": self._aspect_plan(request),
+        }
+
+    @staticmethod
+    def _comfy_root():
+        """ComfyUI install root (.../custom_nodes/<pack>/dmm/_video -> up four)."""
+        here = os.path.abspath(__file__)
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(here)))
+        return os.path.dirname(os.path.dirname(repo_root))
+
+
+__all__ = [
+    "_parse_fps", "ffprobe_clip_fields", "ffprobe_counted_frames",
+    "validate_silent_clip_contract", "WanInitImageMixin",
+]
