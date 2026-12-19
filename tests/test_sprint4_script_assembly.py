@@ -209,7 +209,7 @@ def test_assemble_node_end_to_end(state_dir, replay):
     bundle = _gathered("London, GB", replay)
     clips = [_make_clip(state_dir, "s01", SRC_CAMERA, "Live camera: Trafalgar Square, Transport for London, 07:36"),
              _make_clip(state_dir, "s02", SRC_SYNTHETIC, SYNTHETIC_LABEL, colour="0x553322")]
-    result = DMMAssemble().execute(clips, _make_voice(4.5), "london_test", "minimal", bundle=bundle)
+    result = DMMAssemble().execute(clips, _make_voice(4.5), "london_test", "minimal", "data ambient", bundle=bundle)
     rel = result["result"][0]
     final = paths.output_dir() / rel
     assert final.exists()
@@ -219,3 +219,14 @@ def test_assemble_node_end_to_end(state_dir, replay):
     from dmm.acceptance import manifest_problems
 
     assert manifest_problems(manifest) == []
+
+
+def test_music_bed_follows_the_weather():
+    from dmm import music
+
+    rainy = music.plan({"condition": "rain", "temp_c": 5, "wind_kmh": 10, "is_day": True})
+    sunny = music.plan({"condition": "clear sky", "temp_c": 28, "wind_kmh": 30, "is_day": True})
+    assert rainy["minor"] and not sunny["minor"]
+    assert sunny["root"] > rainy["root"] and sunny["bpm"] > rainy["bpm"]
+    audio = music.render(3.0, {"condition": "clear sky"})
+    assert audio.shape == (3 * music.SR, 2) and 0.2 < float(abs(audio).max()) <= 0.26
