@@ -29,7 +29,7 @@ import logging
 from pathlib import Path
 from typing import Iterator, Optional
 
-from dmm import hf_cache
+from .. import hf_cache
 
 log = logging.getLogger("data_media_machine.llm")
 
@@ -155,7 +155,7 @@ def loaded_llm(repo_id: str = QWEN_REPO_ID) -> Iterator:
     if find_model(repo_id) is None:  # fail before taking the lease
         raise ModelMissing("%s is not in the local Hugging Face cache; fetch it once with: %s"
                            % (repo_id, PROVISION_COMMAND))
-    from dmm._shared import gpu_residency
+    from .._shared import gpu_residency
 
     lease = gpu_residency.acquire(timeout_s=LEASE_TIMEOUT_S)
     entry = None

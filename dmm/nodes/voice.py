@@ -5,7 +5,7 @@ only; this module imports the standard library and DMM's own constants.
 """
 from __future__ import annotations
 
-from dmm.contracts import T_SCRIPT, T_VOICE
+from ..contracts import T_SCRIPT, T_VOICE
 
 #: Mirrors dmm.voice.kokoro.ENGLISH_VOICES (imported lazily there; a test
 #: keeps the two equal).
@@ -38,7 +38,7 @@ class DMMVoice:
         }
 
     def execute(self, script, voice, speed):
-        from dmm.voice import speak
+        from ..voice import speak
 
         text = (script or {}).get("narration", "")
         return (speak(text, voice, float(speed)),)

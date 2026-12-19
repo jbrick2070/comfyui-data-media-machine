@@ -26,8 +26,8 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from dmm import paths
-from dmm.contracts import Voice
+from .. import paths
+from ..contracts import Voice
 
 from . import backend as _kb
 
@@ -79,7 +79,7 @@ def model_roots() -> list:
         log.debug("[DMM.voice] no ComfyUI models folder: %s", exc)
     roots.append(paths.state_dir() / "models" / "kokoro")
     try:
-        from dmm.hf_cache import local_snapshot
+        from ..hf_cache import local_snapshot
 
         snap = local_snapshot(KOKORO_ONNX_REPO_ID, (ONNX_MODEL_REL,))
         if snap is not None:

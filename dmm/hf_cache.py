@@ -38,7 +38,7 @@ import uuid
 from pathlib import Path
 from typing import Iterator, Optional
 
-from dmm._shared import env as dmm_env
+from ._shared import env as dmm_env
 
 log = logging.getLogger("data_media_machine.hf_cache")
 

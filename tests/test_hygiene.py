@@ -118,7 +118,7 @@ def test_pack_imports_without_network(monkeypatch):
 
     monkeypatch.setattr(socket, "create_connection", _refuse)
     monkeypatch.setattr(socket.socket, "connect", _refuse)
-    name = "dmm_pack_under_test"
+    name = "comfyui-data-media-machine"  # ComfyUI names the package after its folder
     spec = importlib.util.spec_from_file_location(
         name, REPO / "__init__.py", submodule_search_locations=[str(REPO)])
     mod = importlib.util.module_from_spec(spec)
@@ -126,8 +126,24 @@ def test_pack_imports_without_network(monkeypatch):
     try:
         spec.loader.exec_module(mod)
         assert isinstance(mod.NODE_CLASS_MAPPINGS, dict)
+        # Every declared node must register; a silent import failure is a bug.
+        assert set(mod.NODE_CLASS_MAPPINGS) == set(mod._NODE_MODULES)
         assert set(mod.NODE_DISPLAY_NAME_MAPPINGS) <= set(mod.NODE_CLASS_MAPPINGS)
         assert mod.DMM_VERSION == _pyproject()["project"]["version"]
     finally:
         for key in [k for k in sys.modules if k == name or k.startswith(name + ".")]:
             del sys.modules[key]
+
+
+def test_shipped_code_uses_relative_imports_only():
+    """Inside ComfyUI the pack is imported under its folder name, so an
+    absolute ``import dmm`` / ``from dmm...`` fails there even though it works
+    in tests."""
+    import re
+
+    bad = []
+    for path in (REPO / "dmm").rglob("*.py"):
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if re.match(r"\s*(from dmm[ .]|import dmm\b)", line):
+                bad.append(f"{path.relative_to(REPO)}:{n}: {line.strip()}")
+    assert not bad, "\n".join(bad)

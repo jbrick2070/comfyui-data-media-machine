@@ -40,6 +40,9 @@ _NODE_MODULES: dict[str, tuple[str, str, str]] = {
     "DMM_Locate": (".dmm.nodes.locate_gather", "DMMLocate", "DMM Locate"),
     "DMM_Gather": (".dmm.nodes.locate_gather", "DMMGather", "DMM Gather"),
     "DMM_SceneSource": (".dmm.nodes.locate_gather", "DMMSceneSource", "DMM Scene Source"),
+    "DMM_Render": (".dmm.nodes.render", "DMMRender", "DMM Render (LTX-2.5)"),
+    "DMM_Voice": (".dmm.nodes.voice", "DMMVoice", "DMM Voice (Kokoro)"),
+    "DMM_Assemble": (".dmm.nodes.assemble", "DMMAssemble", "DMM Assemble Report"),
 }
 
 

@@ -116,7 +116,7 @@ def rewrite_narration(facts: list, style: str, numbers: list, *,
         log.info("[DMM.llm] rewrite rejected (%s); using the template narration", exc.last_error)
         return template, False
     except Exception as exc:  # noqa: BLE001 -- an optional polish never fails a report
-        from dmm.paths import redact
+        from ..paths import redact
 
         log.warning("[DMM.llm] rewrite failed (%s: %s); using the template narration",
                     type(exc).__name__, redact(str(exc)))

@@ -40,8 +40,8 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Optional
 
-from dmm import paths
-from dmm.contracts import Clip, Voice
+from .. import paths
+from ..contracts import Clip, Voice
 
 log = logging.getLogger("data_media_machine.assemble")
 
@@ -65,7 +65,7 @@ class AssembleError(RuntimeError):
 # Small helpers
 # --------------------------------------------------------------------------- #
 def _ffmpeg() -> str:
-    from dmm._shared.ffmpeg import resolve_ffmpeg
+    from .._shared.ffmpeg import resolve_ffmpeg
 
     binary = resolve_ffmpeg()
     if not binary:
@@ -74,7 +74,7 @@ def _ffmpeg() -> str:
 
 
 def _run(argv: list, step: str) -> None:
-    from dmm._shared import proc as dmm_proc
+    from .._shared import proc as dmm_proc
 
     if "-shortest" in argv:
         raise AssembleError("-shortest must never appear in a DMM ffmpeg call")
@@ -90,7 +90,7 @@ def _run(argv: list, step: str) -> None:
 def probe_duration(path, stream: str) -> float:
     """Seconds of the first ``stream`` (``v:0`` / ``a:0``); the container
     duration when the stream has none; -1.0 when nothing could measure it."""
-    from dmm._shared import ffprobe as ffp
+    from .._shared import ffprobe as ffp
 
     try:
         doc = ffp.probe_json(str(path), ["stream=duration,codec_type", "format=duration"],
@@ -240,7 +240,7 @@ def _unique_output(stem: str) -> Path:
 
 
 def _video_size(path: Path) -> tuple:
-    from dmm._shared import ffprobe as ffp
+    from .._shared import ffprobe as ffp
 
     try:
         doc = ffp.probe_json(str(path), "stream=width,height", select_streams="v:0")
@@ -255,7 +255,7 @@ def _video_size(path: Path) -> tuple:
 def build_manifest(final_name: str, clips: list, voice: Voice, music: bool, plan: dict,
                    fps: float, measured: dict) -> dict:
     """The record written beside the MP4. Names relative to output/ only."""
-    from dmm.version import DMM_VERSION
+    from ..version import DMM_VERSION
 
     return {
         "manifest_version": MANIFEST_VERSION,

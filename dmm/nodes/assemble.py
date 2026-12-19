@@ -6,7 +6,7 @@ inside ``execute`` only.
 """
 from __future__ import annotations
 
-from dmm.contracts import T_CLIPS, T_VOICE
+from ..contracts import T_CLIPS, T_VOICE
 
 
 def _music_to_wav(music) -> str | None:
@@ -17,8 +17,8 @@ def _music_to_wav(music) -> str | None:
 
     import numpy as np
 
-    from dmm import paths
-    from dmm.voice.wav import write_float_wav
+    from .. import paths
+    from ..voice.wav import write_float_wav
 
     waveform = music.get("waveform")
     rate = int(music.get("sample_rate") or 0)
@@ -61,7 +61,7 @@ class DMMAssemble:
         }
 
     def execute(self, clips, voice, filename="dmm_report", music=None):
-        from dmm.assemble import mux_report
+        from ..assemble import mux_report
 
         rel = mux_report(list(clips or []), voice, _music_to_wav(music), filename)
         return {"ui": {"text": [rel]}, "result": (rel,)}
