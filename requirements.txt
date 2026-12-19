@@ -1,4 +1,4 @@
 numpy>=1.24
-pillow>=10.0
+pillow>=10.1
 kokoro-onnx>=0.6.1; python_version < '3.14'
 transformers>=5.10.4,<6.0

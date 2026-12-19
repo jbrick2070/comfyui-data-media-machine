@@ -1,0 +1,198 @@
+"""Distiller: a Bundle in, short spoken facts out.
+
+Every fact is one sentence built only from lane data, so each number in the
+narration can be traced to a source. Units follow the audience: degrees
+Fahrenheit and mph in the US, Celsius and mph in the UK, Celsius and km/h
+elsewhere. A lane that is unavailable is simply not mentioned; a stale lane
+is said to be older.
+"""
+from __future__ import annotations
+
+import random
+from datetime import datetime, timezone
+
+from . import geo, sun
+from .contracts import LIVE, SRC_CAMERA, STALE, Bundle, Script
+from .llm.number_check import extract_numbers
+
+COMPASS = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
+SPOKEN_CONDITION = {"clear sky": "clear", "mainly clear": "mostly clear", "overcast": "overcast",
+                    "no weather reported": "dry"}
+AQI_BANDS = [(50, "good"), (100, "moderate"), (150, "unhealthy for sensitive groups"), (200, "unhealthy"),
+             (300, "very unhealthy"), (10_000, "hazardous")]
+
+
+def _units(country: str) -> tuple[str, str]:
+    if country in ("US", "LR", "MM", "PR", "GU", "VI", "AS", "MP"):
+        return "F", "mph"
+    if country == "GB":
+        return "C", "mph"
+    return "C", "kmh"
+
+
+def _temp(c: float, unit: str) -> str:
+    return f"{round(c * 9 / 5 + 32)} degrees" if unit == "F" else f"{round(c)} degrees"
+
+
+def _speed(kmh: float, unit: str) -> str:
+    return f"{round(kmh / 1.609)} miles per hour" if unit == "mph" else f"{round(kmh)} kilometres per hour"
+
+
+def _clock(dt: datetime) -> str:
+    h = dt.hour % 12 or 12
+    return f"{h}:{dt.minute:02d} {'AM' if dt.hour < 12 else 'PM'}"
+
+
+def _lane(bundle: Bundle, name: str) -> dict | None:
+    lane = bundle["lanes"].get(name)
+    if not lane or lane["status"] not in (LIVE, STALE):
+        return None
+    return lane
+
+
+def _local_now(bundle: Bundle, now: float) -> datetime:
+    zone = sun._zone(bundle["location"].get("timezone", "UTC"))
+    return datetime.fromtimestamp(now, timezone.utc).astimezone(zone)
+
+
+def friendly_line(weather: dict, air: dict, unit: str, golden: bool, seed: int) -> str:
+    """One warm, number-free line driven by the data."""
+    rng = random.Random(seed)  # noqa: S311 -- choosing a phrase, not security
+    cond = (weather.get("condition") or "").lower()
+    t = weather.get("temp_c")
+    options = []
+    if any(w in cond for w in ("rain", "drizzle", "shower")):
+        options += ["Keep an umbrella close.", "A good day for a warm drink and a window seat."]
+    if "snow" in cond:
+        options += ["Watch your step out there.", "Bundle up and take it slow."]
+    if "thunder" in cond:
+        options += ["Best to stay indoors until the storm passes."]
+    if (air.get("uv_index") or 0) >= 6:
+        options += ["Sunscreen is a good idea today."]
+    if (air.get("us_aqi") or 0) > 100:
+        options += ["If you are sensitive to air quality, keep outdoor effort light."]
+    if golden:
+        options += ["Golden hour is close, if you can catch it."]
+    if t is not None and t >= 30:
+        options += ["Stay hydrated out there."]
+    if t is not None and t <= 2:
+        options += ["Layer up before you head out."]
+    if (weather.get("wind_kmh") or 0) >= 40:
+        options += ["Hold on to your hat."]
+    if not options:
+        options = ["A calm moment to look around.", "That is the picture right now."]
+    return rng.choice(options)
+
+
+def distill(bundle: Bundle, now: float, shots: list | None = None, seed: int = 0) -> list[str]:
+    loc = bundle["location"]
+    unit_t, unit_v = _units(loc.get("country", ""))
+    local = _local_now(bundle, now)
+    facts: list[str] = []
+
+    if loc.get("source") == "coordinates" and not loc.get("country"):
+        where = (f"the open ocean, {abs(loc['lat']):.1f} degrees {'north' if loc['lat'] >= 0 else 'south'}, "
+                 f"{abs(loc['lon']):.1f} degrees {'east' if loc['lon'] >= 0 else 'west'}")
+    elif not loc.get("country"):
+        where = loc["name"]
+    else:
+        where = f"{loc['name']}, {geo.country_name(loc['country'])}"
+    facts.append(f"This is {where}. It is {local.strftime('%A, %B')} {local.day}, {_clock(local)} local time.")
+
+    w = _lane(bundle, "weather")
+    weather = (w or {}).get("data") or {}
+    if w and weather.get("temp_c") is not None:
+        old = " in the latest report" if w["status"] == STALE else ""
+        cond = weather.get("condition") or "quiet"
+        line = f"It is {_temp(weather['temp_c'], unit_t)} and {SPOKEN_CONDITION.get(cond, cond)}{old}"
+        if weather.get("feels_c") is not None and abs(weather["feels_c"] - weather["temp_c"]) >= 3:
+            line += f", feeling like {_temp(weather['feels_c'], unit_t)}"
+        facts.append(line + ".")
+        if weather.get("wind_kmh") is not None and weather["wind_kmh"] >= 5:
+            d = weather.get("wind_dir_deg")
+            frm = f" from the {COMPASS[int((d % 360) / 45 + 0.5) % 8]}" if isinstance(d, (int, float)) else ""
+            gust = ""
+            if weather.get("gust_kmh") and weather["gust_kmh"] >= weather["wind_kmh"] + 15:
+                gust = f", gusting to {_speed(weather['gust_kmh'], unit_v)}"
+            facts.append(f"Wind{frm} at {_speed(weather['wind_kmh'], unit_v)}{gust}.")
+        if weather.get("humidity_pct") is not None:
+            facts.append(f"Humidity is {round(weather['humidity_pct'])}%.")
+
+    a = _lane(bundle, "air")
+    air = (a or {}).get("data") or {}
+    if air.get("us_aqi") is not None:
+        band = next(name for top, name in AQI_BANDS if air["us_aqi"] <= top)
+        facts.append(f"The air quality index is {round(air['us_aqi'])}, {band}.")
+    if air.get("uv_index") is not None and weather.get("is_day") is not False and air["uv_index"] >= 3:
+        facts.append(f"The UV index is {round(air['uv_index'])}.")
+
+    m = _lane(bundle, "marine")
+    sea = (m or {}).get("data") or {}
+    if sea.get("wave_m") is not None:
+        line = f"Offshore, waves are {sea['wave_m']:.1f} metres"
+        if sea.get("sea_temp_c") is not None:
+            line += f" and the sea is {_temp(sea['sea_temp_c'], unit_t)}"
+        facts.append(line + ".")
+
+    q = _lane(bundle, "quakes")
+    if q:
+        qd = q["data"]
+        if qd.get("count"):
+            big = qd["largest"]
+            n = qd["count"]
+            facts.append(f"{n} earthquake{'s' if n != 1 else ''} of magnitude 2.5 or more within {qd['radius_km']} "
+                         f"kilometres this week; the largest was magnitude {big['mag']:.1f}, {big['place']}.")
+        else:
+            facts.append(f"No earthquakes of magnitude 2.5 or more within {qd.get('radius_km', 0)} kilometres this week.")
+
+    al = _lane(bundle, "alerts")
+    if al and al["data"].get("count"):
+        first = al["data"]["alerts"][0]
+        n = al["data"]["count"]
+        facts.append(f"{n} weather alert{'s are' if n != 1 else ' is'} active, including a {first['event'].lower()}.")
+
+    hz = _lane(bundle, "hazards")
+    if hz and hz["data"].get("count"):
+        e = hz["data"]["events"][0]
+        facts.append(f"GDACS lists a {e['alert'].lower()} alert {e['type']}, {e['distance_km']} kilometres away.")
+
+    fl = _lane(bundle, "flights")
+    if fl and fl["data"].get("count"):
+        fd = fl["data"]
+        line = f"{fd['count']} aircraft are flying within {fd['radius_km']} kilometres"
+        if fd.get("highest"):
+            line += f"; the highest is at {fd['highest']['alt_ft']:,} feet"
+        facts.append(line + ".")
+
+    sd = sun.sun_day(loc["lat"], loc["lon"], loc.get("timezone", "UTC"), local)
+    golden = False
+    if sd.state == "polar_night":
+        facts.append("The sun does not rise here today.")
+    elif sd.state == "polar_day":
+        facts.append("The sun does not set here today.")
+    else:
+        nxt = sun.next_event(loc["lat"], loc["lon"], loc.get("timezone", "UTC"), local)
+        if nxt:
+            name, ev = nxt
+            mins = int((ev - local).total_seconds() // 60)
+            when = f"in {mins} minutes" if mins < 120 else f"at {_clock(ev)}"
+            facts.append(f"{'Sunset' if name == 'sunset' else 'Sunrise'} is {when}.")
+            golden = name == "sunset" and mins <= 60
+
+    if shots is not None:
+        if any(s["source_kind"] == SRC_CAMERA for s in shots):
+            facts.append("Live pictures come from public cameras nearby.")
+        else:
+            facts.append("There is no live camera nearby, so the pictures are drawn from the data.")
+
+    facts.append(friendly_line(weather, air, unit_t, golden, seed))
+    return facts
+
+
+def build_script(facts: list[str], narration: str, rewritten: bool) -> Script:
+    numbers = []
+    for f in facts:
+        for n in extract_numbers(f):
+            if n not in numbers:
+                numbers.append(n)
+    return Script(facts=facts, narration=narration, rewritten=rewritten, numbers=numbers)

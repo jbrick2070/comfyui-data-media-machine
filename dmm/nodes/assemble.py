@@ -6,7 +6,7 @@ inside ``execute`` only.
 """
 from __future__ import annotations
 
-from ..contracts import T_CLIPS, T_VOICE
+from ..contracts import T_BUNDLE, T_CLIPS, T_VOICE
 
 
 def _music_to_wav(music) -> str | None:
@@ -54,14 +54,26 @@ class DMMAssemble:
                 "clips": (T_CLIPS,),
                 "voice": (T_VOICE,),
                 "filename": ("STRING", {"default": "dmm_report"}),
+                "hud_style": (["minimal", "terminal"], {"default": "minimal"}),
             },
             "optional": {
+                "bundle": (T_BUNDLE,),
                 "music": ("AUDIO",),
             },
         }
 
-    def execute(self, clips, voice, filename="dmm_report", music=None):
+    def execute(self, clips, voice, filename="dmm_report", hud_style="minimal", bundle=None, music=None):
+        from ..acceptance import check_clips
         from ..assemble import mux_report
+        from ..hud import burn_overlays
 
-        rel = mux_report(list(clips or []), voice, _music_to_wav(music), filename)
+        # The label overlay is part of assembly, not an option: a synthetic or
+        # satellite shot can never reach the output unlabelled.
+        burned = burn_overlays(list(clips or []), bundle=bundle, style=hud_style)
+        check_clips(burned)
+        rel = mux_report(burned, voice, _music_to_wav(music), filename)
+        if bundle and bundle.get("run_id"):
+            from ..record import write_stage
+
+            write_stage(bundle["run_id"], "assemble", {"report": rel, "clips": burned})
         return {"ui": {"text": [rel]}, "result": (rel,)}
