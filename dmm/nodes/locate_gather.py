@@ -73,6 +73,9 @@ class DMMGather:
         bundle = gather(location, deadline_s=float(deadline_s))
         bundle["run_id"] = new_run_id(location["name"])
         write_stage(bundle["run_id"], "gather", dict(bundle))
+        from ..stagelog import set_current_run
+
+        set_current_run(bundle["run_id"])
         return (bundle, summary(bundle))
 
 

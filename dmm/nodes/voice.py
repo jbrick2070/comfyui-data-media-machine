@@ -38,7 +38,10 @@ class DMMVoice:
         }
 
     def execute(self, script, voice, speed):
+        from ..stagelog import stage
         from ..voice import speak
 
         text = (script or {}).get("narration", "")
-        return (speak(text, voice, float(speed)),)
+        with stage("voice"):
+            out = speak(text, voice, float(speed))
+        return (out,)

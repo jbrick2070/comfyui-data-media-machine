@@ -71,20 +71,26 @@ class DMMAssemble:
         from ..assemble import mux_report
         from ..hud import burn_overlays
 
-        # The label overlay is part of assembly, not an option: a synthetic or
-        # satellite shot can never reach the output unlabelled.
-        burned = burn_overlays(list(clips or []), bundle=bundle, style=hud_style)
-        check_clips(burned)
-        music_wav = _music_to_wav(music_audio)
-        if music_wav is None and music == "data ambient":
-            from ..music import write_bed
+        from ..stagelog import read as read_stages
+        from ..stagelog import stage
 
-            weather = ((bundle or {}).get("lanes", {}).get("weather") or {}).get("data") or {}
-            total = sum(float(c.get("frames", 0)) / float(c.get("fps") or 24) for c in burned)
-            music_wav = write_bed(max(total, float(voice.get("seconds", 0))) + 2.0, weather)
-        rel = mux_report(burned, voice, music_wav, filename)
-        if bundle and bundle.get("run_id"):
+        run_id = (bundle or {}).get("run_id", "")
+        with stage("assemble", run_id):
+            # The label overlay is part of assembly, not an option: a synthetic or
+            # satellite shot can never reach the output unlabelled.
+            burned = burn_overlays(list(clips or []), bundle=bundle, style=hud_style)
+            check_clips(burned)
+            music_wav = _music_to_wav(music_audio)
+            if music_wav is None and music == "data ambient":
+                from ..music import write_bed
+
+                weather = ((bundle or {}).get("lanes", {}).get("weather") or {}).get("data") or {}
+                total = sum(float(c.get("frames", 0)) / float(c.get("fps") or 24) for c in burned)
+                music_wav = write_bed(max(total, float(voice.get("seconds", 0))) + 2.0, weather)
+            rel = mux_report(burned, voice, music_wav, filename)
+        if run_id:
             from ..record import write_stage
 
-            write_stage(bundle["run_id"], "assemble", {"report": rel, "clips": burned})
+            write_stage(run_id, "assemble", {"report": rel, "clips": burned,
+                                             "stages": read_stages(run_id)})
         return {"ui": {"text": [rel]}, "result": (rel,)}

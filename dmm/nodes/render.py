@@ -32,8 +32,10 @@ class DMMRender:
 
     def execute(self, shots, tier, seed):
         from .._video.render import render_shots
+        from ..stagelog import stage
 
-        clips = render_shots(list(shots or []), tier, int(seed))
+        with stage("render_" + tier):
+            clips = render_shots(list(shots or []), tier, int(seed))
         return (clips,)
 
 
