@@ -27,3 +27,4 @@ __pycache__/
 Thumbs.db
 
 config.json
+.dmm_state/
