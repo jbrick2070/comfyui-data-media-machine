@@ -64,6 +64,17 @@ def replay_cams(monkeypatch, state_dir):
 
 
 @pytest.fixture
+def replay_cams_more(monkeypatch, state_dir):
+    """Reykjavik and Austin cameras (tests/fixtures/cams_more), fresh state dir."""
+    from dmm import net
+    from dmm.providers import base
+
+    yield _replay_from(REPO / "tests" / "fixtures" / "cams_more", monkeypatch)
+    net.set_replay(None)
+    base.set_clock_for_tests(None)
+
+
+@pytest.fixture
 def replay_map(monkeypatch, state_dir):
     """Map and elevation tiles for Timbuktu (tests/fixtures/map), fresh state dir."""
     from dmm import net

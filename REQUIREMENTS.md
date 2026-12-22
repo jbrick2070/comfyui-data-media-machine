@@ -102,6 +102,13 @@ Each requirement is tagged with what 4.0 does with it:
 Added after Sprint 6: globe opener and flyover (`dmm/globe.py`), real-place
 drawn scenes (`dmm/place_scene.py`), map and elevation tiles (`dmm/maptiles.py`).
 
+Camera networks checked on 2026-12-22 and left out, because no terms found
+clearly allow an edited, republished picture: New York City (all rights
+reserved), New Zealand NZTA (imagery excluded, automated access barred),
+Calgary and DriveBC (open licence on the camera list, but the sites' own terms
+restrict their images), Hong Kong (editing not addressed), Seattle (no image
+licence found), NOAA buoy cameras (terms page could not be read).
+
 Left out by design: MiniMax H3 (license needs written permission), MusicGen
 (CC BY-NC weights), Z-Image Turbo stills (drawn scenes use Pillow for now).
 

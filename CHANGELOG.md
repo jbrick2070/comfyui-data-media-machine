@@ -8,7 +8,8 @@ A rebuild of Data Media Machine. Any place on Earth, not only Los Angeles.
   fallback; `lat, lon` works everywhere, including at sea.
 * Ten free data providers in seven lanes, fetched in parallel under a hard
   deadline; a failed lane is left out, never invented.
-* Live cameras from Caltrans, Digitraffic, data.gov.sg and TfL, with frame
+* Live cameras from Caltrans, Digitraffic, data.gov.sg, TfL, Iceland's road
+  administration and the City of Austin, with frame
   health checks. NASA GIBS satellite wide shots and drawn scenes fill the gaps,
   always labelled on screen.
 * Every report opens on the same globe, which turns and zooms down to a pin on
@@ -17,6 +18,8 @@ A rebuild of Data Media Machine. Any place on Earth, not only Los Angeles.
   data, with the real sun position and weather, almost anywhere on Earth.
 * When the narration outlasts the shots, a flyover of the real buildings fills
   the time; before, the last frame froze.
+* Camera labels now say the motion is generated, and shots favour different
+  camera spots over several views from one pole.
 * On-screen credits wrap instead of running off the picture.
 * Script from the data in local units; optional Qwen3.5-4B rewrite guarded by a
   number check.

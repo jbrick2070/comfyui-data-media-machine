@@ -14,8 +14,8 @@ import io
 from datetime import datetime, timezone
 
 from . import camera_health, net, paths, place_scene, synthetic_still
-from .contracts import (SATELLITE_LABEL, SRC_CAMERA, SRC_SATELLITE, SRC_SYNTHETIC, SYNTHETIC_LABEL, Bundle,
-                        Shot)
+from .contracts import (CAMERA_LABEL, SATELLITE_LABEL, SRC_CAMERA, SRC_SATELLITE, SRC_SYNTHETIC, SYNTHETIC_LABEL,
+                        Bundle, Shot)
 from .maptiles import MapUnavailable
 from .providers import base
 from .providers.cameras import (CAMERA_PROVIDERS, GIBS_CREDIT, GIBS_HOSTS, GIBS_LAYERS, cameras_near, gibs_day,
@@ -95,6 +95,18 @@ def motion_prompt(role: str, kind: str, weather: dict, tod: str, mapped: bool = 
     return f"{frame}, {cond}, {tod}. {', '.join(motion).capitalize()}. {still}".strip()
 
 
+def _spread(cams: list, step_km: float = 3.0) -> list:
+    """Nearest first, but each further view from the same pole counts as
+    ``step_km`` more, so that shots show different spots when there are any."""
+    seen: dict[tuple, int] = {}
+    ranked = []
+    for cam in cams:
+        spot = (cam.provider, round(cam.lat, 4), round(cam.lon, 4))
+        ranked.append((cam.distance_km + step_km * seen.get(spot, 0), cam))
+        seen[spot] = seen.get(spot, 0) + 1
+    return [cam for _, cam in sorted(ranked, key=lambda r: r[0])]
+
+
 def _try_cameras(bundle: Bundle, wanted: int, notes: list[str]) -> list[tuple]:
     loc = bundle["location"]
     cams, errors = cameras_near(loc["lat"], loc["lon"], loc["radius_km"])
@@ -103,7 +115,7 @@ def _try_cameras(bundle: Bundle, wanted: int, notes: list[str]) -> list[tuple]:
         notes.append("no public camera within the search radius")
         return []
     picked, tried = [], 0
-    for cam in cams:
+    for cam in _spread(cams):
         if len(picked) >= wanted or tried >= MAX_CAMERA_ATTEMPTS:
             break
         tried += 1
@@ -169,11 +181,12 @@ def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, us
             img = camera_health.decode(frame.jpeg)
             kind = SRC_CAMERA
             when = _local_time(loc, frame.observed_at).strftime("%H:%M") if frame.observed_at else "time not given"
-            label = f"Live camera: {cam.name}, {prov.name}, {when}"
+            label = f"{CAMERA_LABEL} {cam.name}, {prov.name}, {when}"
             cam_info = {"provider": cam.provider, "id": cam.id, "name": cam.name,
                         "distance_km": cam.distance_km, "observed_at": frame.observed_at}
-            if prov.credit and prov.credit not in credits:
-                credits.append(prov.credit)
+            credit = prov.credit_on(_local_time(loc, base.now()).strftime("%Y-%m-%d"))
+            if credit and credit not in credits:
+                credits.append(credit)
         if img is None and not map_tried:
             map_tried = True
             try:
@@ -203,7 +216,7 @@ def validate_shots(shots: list[Shot]) -> None:
             raise ValueError(f"shot {s['shot_id']} is synthetic but not labelled as such")
         if s["source_kind"] == SRC_SATELLITE and not s["label"].startswith(SATELLITE_LABEL):
             raise ValueError(f"shot {s['shot_id']} is satellite but not labelled as such")
-        if s["source_kind"] == SRC_CAMERA and not (s["camera"] and s["label"].startswith("Live camera:")):
+        if s["source_kind"] == SRC_CAMERA and not (s["camera"] and s["label"].startswith(CAMERA_LABEL)):
             raise ValueError(f"shot {s['shot_id']} claims a camera without one")
 
 

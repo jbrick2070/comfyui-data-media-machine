@@ -32,6 +32,8 @@ SourceKind = Literal["camera", "satellite", "synthetic", "map"]
 #: Burned onto every shot that is not a live camera frame. Cannot be turned off.
 SYNTHETIC_LABEL = "No live view nearby, scene drawn from data"
 SATELLITE_LABEL = "Satellite view, NASA GIBS"
+#: Starts the label of every camera shot: the picture is real, its movement is not.
+CAMERA_LABEL = "Live camera still, motion generated:"
 MAP_LABEL = "Animated map drawn from open data, not a live view"
 
 # ---- VRAM tiers ----

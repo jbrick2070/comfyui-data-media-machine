@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import string
 import time
 from dataclasses import asdict, dataclass
 from email.utils import parsedate_to_datetime
@@ -62,6 +63,10 @@ class CameraProvider:
         raise NotImplementedError
 
     # ---- shared behaviour ----
+    def credit_on(self, day: str) -> str:
+        """The credit owed for pictures fetched on a local date (YYYY-MM-DD)."""
+        return self.credit
+
     def covers_point(self, lat: float, lon: float, margin_km: float = 0.0) -> bool:
         lat0, lon0, lat1, lon1 = self.bbox
         m = margin_km / 111.0
@@ -276,6 +281,65 @@ class TflJamCams(CameraProvider):
                 continue
             cams.append(Camera(provider=self.id, id=str(c.get("id")), name=c.get("commonName") or "",
                                lat=float(c["lat"]), lon=float(c["lon"]), image_url=url, view=props.get("view") or ""))
+        return cams
+
+
+# ---------------------------------------------------------------------------
+# Iceland: road cameras of the Road and Coastal Administration
+# ---------------------------------------------------------------------------
+@register_camera
+class Vegagerdin(CameraProvider):
+    """The licence names road cameras, and asks for the owner, the dataset, the
+    date fetched and the licence, with any change to the picture made clear."""
+
+    id = "vegagerdin"
+    name = "Icelandic Road Administration"
+    hosts = ("gagnaveita.vegagerdin.is", "www.vegagerdin.is")
+    image_prefixes = ("https://www.vegagerdin.is/vgdata/vefmyndavelar/",)
+    credit = "Road cameras: Icelandic Road and Coastal Administration (IRCA), CC BY 4.0"
+    bbox = (63.2, -24.7, 66.7, -13.3)
+
+    def credit_on(self, day: str) -> str:
+        return f"{self.credit}, fetched {day}, motion added"
+
+    def fetch_list(self, lat, lon, radius_km):
+        cams = []
+        for c in self.get_json("https://gagnaveita.vegagerdin.is/api/vefmyndavelar2014_1") or []:
+            url = c.get("Slod") or ""
+            if not url.startswith(self.image_prefixes[0]) or c.get("Breidd") is None or c.get("Lengd") is None:
+                continue
+            cams.append(Camera(provider=self.id, id=url.rsplit("/", 1)[1].rsplit(".", 1)[0],
+                               name=c.get("Myndavel") or "", lat=float(c["Breidd"]), lon=float(c["Lengd"]),
+                               image_url=url, view=c.get("Skyring") or ""))
+        return cams
+
+
+# ---------------------------------------------------------------------------
+# United States: City of Austin, Texas
+# ---------------------------------------------------------------------------
+@register_camera
+class Austin(CameraProvider):
+    """Public domain by the city's open data terms, which ask for credit. Some
+    pictures stop updating for days; the frame age check drops those."""
+
+    id = "austin"
+    name = "City of Austin"
+    hosts = ("data.austintexas.gov", "cctv.austinmobility.io")
+    image_prefixes = ("https://cctv.austinmobility.io/image/",)
+    credit = "Traffic cameras: City of Austin, Transportation and Public Works"
+    bbox = (30.0, -98.1, 30.65, -97.4)
+
+    def fetch_list(self, lat, lon, radius_km):
+        data = self.get_json("https://data.austintexas.gov/resource/b4k4-adkb.json?$limit=5000"
+                             "&$select=camera_id,location_name,camera_status,screenshot_address,location")
+        cams = []
+        for c in data or []:
+            url, point = c.get("screenshot_address") or "", (c.get("location") or {}).get("coordinates") or []
+            if c.get("camera_status") != "TURNED_ON" or not url.startswith(self.image_prefixes[0]) or len(point) < 2:
+                continue
+            cams.append(Camera(provider=self.id, id=str(c.get("camera_id")),
+                               name=string.capwords(c.get("location_name") or ""),
+                               lat=float(point[1]), lon=float(point[0]), image_url=url))
         return cams
 
 

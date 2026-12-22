@@ -137,7 +137,7 @@ def test_validate_shots_refuses_unlabelled_synthetic():
             "label": "", "camera": {}, "prompt": "", "frames": 97}
     with pytest.raises(ValueError, match="not labelled"):
         validate_shots([shot])
-    shot.update(source_kind=SRC_CAMERA, label="Live camera: x")
+    shot.update(source_kind=SRC_CAMERA, label="Live camera still, motion generated: x")
     with pytest.raises(ValueError, match="claims a camera"):
         validate_shots([shot])
 
@@ -154,7 +154,7 @@ def test_nearest_live_camera_is_used(place, provider, replay_cams):
     cams = [s for s in shots if s["source_kind"] == SRC_CAMERA]
     assert cams, [s["label"] for s in shots]
     assert all(s["camera"]["provider"] == provider for s in cams)
-    assert all(s["label"].startswith("Live camera:") for s in cams)
+    assert all(s["label"].startswith("Live camera still, motion generated:") for s in cams)
     assert CAMERA_PROVIDERS[provider].credit in credits
     distances = [s["camera"]["distance_km"] for s in cams]
     assert distances == sorted(distances)

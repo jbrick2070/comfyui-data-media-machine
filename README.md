@@ -30,7 +30,8 @@ in ComfyUI's workflow templates browser).
 
 Each shot says what it is, on screen, and these labels cannot be switched off:
 
-* Live camera shots name the camera, its operator and the frame time.
+* Camera shots read "Live camera still, motion generated", then the camera, its
+  operator and the frame time: the picture is real, its movement is made by LTX.
 * Satellite shots read "Satellite view, NASA GIBS".
 * Drawn shots read "No live view nearby, scene drawn from data". Building
   outlines, roads, water and hills are mapped; a building whose height is not
@@ -81,7 +82,7 @@ keep them if you publish a report.
 | Alerts (US) | National Weather Service | US government, public |
 | Hazards | GDACS | free use with credit |
 | Flights | adsb.fi, then airplanes.live, then The OpenSky Network | **non-commercial** use |
-| Cameras | Caltrans; Fintraffic / digitraffic.fi (CC BY 4.0); LTA via data.gov.sg (Singapore Open Data Licence); Powered by TfL Open Data | as listed |
+| Cameras | Caltrans; City of Austin (public domain); Icelandic Road and Coastal Administration (CC BY 4.0); Fintraffic / digitraffic.fi (CC BY 4.0); LTA via data.gov.sg (Singapore Open Data Licence); Powered by TfL Open Data | as listed |
 | Globe outlines | Natural Earth (bundled) | public domain |
 | Streets, buildings, water | OpenStreetMap contributors, OpenMapTiles, via OpenFreeMap | ODbL, credit required |
 | Elevation | Mapzen terrain tiles (AWS Open Data) | credit given |

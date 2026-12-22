@@ -149,7 +149,7 @@ def test_flyover_covers_narration_that_outlasts_the_shots(replay_map, monkeypatc
     subprocess.run([shutil.which("ffmpeg"), "-y", "-loglevel", "error", "-f", "lavfi", "-i",
                     "color=c=gray:s=416x240:r=25:d=2", "-pix_fmt", "yuv420p", str(src)], check=True)
     clip = {"shot_id": "s01", "mp4_path": paths.to_rel(src), "frames": 50, "fps": 25.0,
-            "source_kind": SRC_CAMERA, "label": "Live camera: x"}
+            "source_kind": SRC_CAMERA, "label": "Live camera still, motion generated: x"}
     bundle = {"run_id": "", "location": geo.locate("Timbuktu, ML", allow_online=False), "lanes": {}, "credits": []}
     clips, owed = _with_map_clips([clip], {"seconds": 9.0}, bundle, True, True)
     assert [c["shot_id"] for c in clips] == ["opener", "s01", "flyover"]

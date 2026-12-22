@@ -207,7 +207,7 @@ def test_assemble_node_end_to_end(state_dir, replay):
     from dmm.nodes.assemble import DMMAssemble
 
     bundle = _gathered("London, GB", replay)
-    clips = [_make_clip(state_dir, "s01", SRC_CAMERA, "Live camera: Trafalgar Square, Transport for London, 07:36"),
+    clips = [_make_clip(state_dir, "s01", SRC_CAMERA, "Live camera still, motion generated: Trafalgar Square, Transport for London, 07:36"),
              _make_clip(state_dir, "s02", SRC_SYNTHETIC, SYNTHETIC_LABEL, colour="0x553322")]
     result = DMMAssemble().execute(clips, _make_voice(4.5), "london_test", "minimal", "data ambient", bundle=bundle)
     rel = result["result"][0]

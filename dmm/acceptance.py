@@ -6,7 +6,8 @@ refuse on any mismatch that would mislead a viewer.
 """
 from __future__ import annotations
 
-from .contracts import MAP_LABEL, SATELLITE_LABEL, SRC_CAMERA, SRC_MAP, SRC_SATELLITE, SRC_SYNTHETIC, SYNTHETIC_LABEL
+from .contracts import (CAMERA_LABEL, MAP_LABEL, SATELLITE_LABEL, SRC_CAMERA, SRC_MAP, SRC_SATELLITE, SRC_SYNTHETIC,
+                        SYNTHETIC_LABEL)
 
 
 class AcceptanceError(ValueError):
@@ -30,7 +31,7 @@ def clip_problems(clips: list[dict]) -> list[str]:
             out.append(f"{sid}: satellite shot without the satellite label")
         if kind == SRC_MAP and label != MAP_LABEL:
             out.append(f"{sid}: map animation without the map label")
-        if kind == SRC_CAMERA and not label.startswith("Live camera:"):
+        if kind == SRC_CAMERA and not label.startswith(CAMERA_LABEL):
             out.append(f"{sid}: camera shot without its camera label")
         if not c.get("label_burned"):
             out.append(f"{sid}: label was not burned into the picture")
