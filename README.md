@@ -1,7 +1,7 @@
 # Data Media Machine 4.0
 
 Type a place anywhere on Earth and get a short narrated local report
-(usually 30 to 45 seconds): it opens on a globe that turns and zooms down to the
+(usually 30 to 50 seconds): it opens on a globe that turns and zooms down to the
 place, then shows live cameras near it when there are any, then the weather, air, sea, quakes, alerts,
 hazards and flights overhead, voiced by Kokoro and cut to video with LTX-2.5
 Distilled on your own GPU. Every data feed is free and needs no account or key.
