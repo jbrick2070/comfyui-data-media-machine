@@ -159,9 +159,10 @@ def distill(bundle: Bundle, now: float, shots: list | None = None, seed: int = 0
     fl = _lane(bundle, "flights")
     if fl and fl["data"].get("count"):
         fd = fl["data"]
-        line = f"{fd['count']} aircraft are flying within {fd['radius_km']} kilometres"
+        one = fd["count"] == 1
+        line = f"{fd['count']} aircraft {'is' if one else 'are'} flying within {fd['radius_km']} kilometres"
         if fd.get("highest"):
-            line += f"; the highest is at {fd['highest']['alt_ft']:,} feet"
+            line += f"{', at' if one else '; the highest is at'} {fd['highest']['alt_ft']:,} feet"
         facts.append(line + ".")
 
     sd = sun.sun_day(loc["lat"], loc["lon"], loc.get("timezone", "UTC"), local)

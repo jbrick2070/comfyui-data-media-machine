@@ -63,3 +63,15 @@ def test_a_busy_feed_gets_one_more_try_and_a_missing_one_does_not(monkeypatch):
         with pytest.raises(net.FetchError):
             base.Provider().get_json("https://x")
         assert len(calls) == tries
+
+
+@pytest.mark.parametrize("count, words", [(1, "1 aircraft is flying within 50 kilometres, at 2,050 feet."),
+                                          (3, "3 aircraft are flying within 50 kilometres; the highest is at 2,050 feet.")])
+def test_aircraft_line_matches_the_count(count, words, state_dir):
+    from dmm.distill import distill
+
+    lane = {"lane": "flights", "status": "live", "source": "x", "fetched_at": 0.0, "observed_at": None, "error": "",
+            "data": {"count": count, "radius_km": 50, "highest": {"alt_ft": 2050}}}
+    bundle = {"run_id": "", "location": geo.locate("Reykjavik, IS", allow_online=False), "lanes": {"flights": lane},
+              "credits": [], "created_at": 0.0}
+    assert words in str(distill(bundle, now=1797920000.0))
