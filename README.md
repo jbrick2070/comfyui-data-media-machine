@@ -86,6 +86,7 @@ keep them if you publish a report.
 | Globe outlines | Natural Earth (bundled) | public domain |
 | Streets, buildings, water | OpenStreetMap contributors, OpenMapTiles, via OpenFreeMap | ODbL, credit required |
 | Elevation | Mapzen terrain tiles (AWS Open Data) | credit given |
+| On-screen font | Noto Sans (bundled) | SIL Open Font License 1.1 |
 | Satellite | NASA GIBS / Worldview | public, credit requested |
 
 The flight feeds allow non-commercial use only. If you use DMM commercially,

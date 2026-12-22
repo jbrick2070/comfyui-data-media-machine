@@ -16,10 +16,11 @@ A rebuild of Data Media Machine. Any place on Earth, not only Los Angeles.
   the place, with the real day and night sides.
 * Drawn scenes use the real streets, buildings, water and hills from open map
   data, with the real sun position and weather, almost anywhere on Earth.
-* When the narration outlasts the shots, a flyover of the real buildings fills
-  the time; before, the last frame froze.
+* When the narration outlasts the shots, a flyover tours the real buildings and
+  names the sights on the map, changing view about every nine seconds; before, the last frame froze.
 * Camera labels now say the motion is generated, and shots favour different
   camera spots over several views from one pole.
+* On-screen text uses Noto Sans, so names like Reykjavík are spelled right.
 * On-screen credits wrap instead of running off the picture.
 * Script from the data in local units; optional Qwen3.5-4B rewrite guarded by a
   number check.

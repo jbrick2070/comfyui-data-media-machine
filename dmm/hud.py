@@ -18,8 +18,16 @@ STYLES = ("minimal", "terminal")
 
 
 def _font(size: int):
+    """Noto Sans (bundled, SIL Open Font License): place names need its
+    accented, Greek and Cyrillic letters, which Pillow's own font lacks."""
+    from pathlib import Path
+
     from PIL import ImageFont
 
+    try:
+        return ImageFont.truetype(str(Path(__file__).with_name("data") / "NotoSans-Medium.ttf"), size)
+    except (OSError, ImportError):    # Pillow built without FreeType
+        pass
     try:
         return ImageFont.load_default(size=size)
     except TypeError:  # very old Pillow: fixed bitmap font

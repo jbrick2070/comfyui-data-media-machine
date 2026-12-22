@@ -17,7 +17,14 @@ from dataclasses import dataclass, field
 from . import maptiles, synthetic_still
 from .maptiles import DEFAULT_HEIGHT_M, MapUnavailable
 
-LAYERS = ("building", "transportation", "water", "landcover", "landuse", "park")
+LAYERS = ("building", "transportation", "water", "landcover", "landuse", "park", "poi")
+#: Map classes worth a name on screen, best first. Shops, clinics, schools and
+#: bus stops are left out on purpose.
+LANDMARKS = ("castle", "museum", "monument", "stadium", "theatre", "town_hall", "railway", "harbor", "library",
+             "college", "zoo", "aquarium", "place_of_worship", "park", "attraction")
+#: Kinds inside those classes that are not sights: book shops, offices, look-outs.
+NOT_SIGHTS = ("books", "public_building", "community_centre", "viewpoint", "subway_entrance", "tram_stop", "halt")
+LEG_S = 9.0
 VIEW_RADIUS_M = 1500.0
 MAX_BUILDINGS = 5000
 ROAD_WIDTH_M = {"motorway": 16, "trunk": 14, "primary": 12, "secondary": 10, "tertiary": 8, "minor": 6,
@@ -49,6 +56,7 @@ class Place:
     areas: list = field(default_factory=list)     # (colour, ring)
     water: list = field(default_factory=list)
     roads: list = field(default_factory=list)     # (width m, line)
+    landmarks: list = field(default_factory=list)  # (name, east m, north m), best first
     elevation: object = None                      # maptiles.Elevation or None
     ground_m: float | None = None
 
@@ -70,6 +78,35 @@ def _hex(value) -> tuple | None:
         return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4)) if len(text) == 6 else None
     except ValueError:
         return None
+
+
+def _printable(name: str) -> bool:
+    """Latin, Greek and Cyrillic: what the bundled font can draw."""
+    return all(ord(c) < 0x530 or 0x1E00 <= ord(c) < 0x2050 for c in name)
+
+
+def _landmarks(features, metres) -> list[tuple[str, float, float]]:
+    """Named sights within reach, spread out, in letters the overlay font has."""
+    rows = []
+    for kind, props, parts in features:
+        name = " ".join(str(props.get("name:latin") or props.get("name") or "").split())
+        cls = str(props.get("class"))
+        if kind != 1 or cls not in LANDMARKS or not 3 <= len(name) <= 38 or not _printable(name):
+            continue
+        if props.get("subclass") in NOT_SIGHTS:
+            continue
+        x, y = metres(parts[0])[0]
+        dist = math.hypot(x, y)
+        if dist < 1100:
+            # one class step is worth 60 m, so a near library beats a far museum
+            rows.append((LANDMARKS.index(cls) * 60 + dist, name, float(x), float(y)))
+    out: list[tuple[str, float, float]] = []
+    for _score, name, x, y in sorted(rows):
+        if all(name != n and math.hypot(x - u, y - v) > 130 for n, u, v in out):
+            out.append((name, x, y))
+        if len(out) == 12:
+            break
+    return out
 
 
 def load(lat: float, lon: float) -> Place:
@@ -113,6 +150,7 @@ def load(lat: float, lon: float) -> Place:
         width = ROAD_WIDTH_M.get(str(props.get("class")))
         if kind == 2 and width and props.get("brunnel") != "tunnel":
             place.roads += [(width, metres(p)) for p in parts if len(p) > 1]
+    place.landmarks = _landmarks(feats["poi"], metres)
     if not place.buildings and len(place.roads) < 3:
         raise MapUnavailable("the map has no buildings or roads here")
     try:
@@ -160,6 +198,98 @@ def orbit(place: Place, t: float) -> View:
     return View((ax + dist * math.sin(bearing), ay + dist * math.cos(bearing), eye_h), (ax, ay, az))
 
 
+def _top(place: Place, x: float, y: float) -> float:
+    """Height of the tallest building within 45 m of a spot."""
+    return max((b.height for b in place.buildings if math.hypot(b.centre[0] - x, b.centre[1] - y) < 45), default=0.0)
+
+
+def tour(place: Place, seconds: float) -> list:
+    """Views for a flyover: functions of t (0 to 1), about LEG_S seconds each.
+    The first turns around the middle; the rest circle one sight each, or one
+    tall building where the map names no sights."""
+    legs = [lambda t: orbit(place, t)]
+    spots = [(x, y, _top(place, x, y) * 0.5) for _, x, y in place.landmarks]
+    known = {(0.0, 0.0, 5.0), _anchor(place)}
+    for rank in range(1, 6):
+        a = _anchor(place, rank)
+        if a not in known:
+            known.add(a)
+            spots.append(a)
+    for k, (x, y, z) in enumerate(spots[:max(1, round(seconds / LEG_S)) - 1]):
+        side = -1 if k % 2 == 0 else 1
+
+        def leg(t, x=x, y=y, z=z, side=side, k=k):
+            bearing = math.radians(130 + 95 * k + side * 55 * t)
+            dist = 520 - 110 * t + z * 1.6
+            return View((x + dist * math.sin(bearing), y + dist * math.cos(bearing), 210 - 45 * t + z), (x, y, z))
+
+        legs.append(leg)
+    return legs
+
+
+class _Lens:
+    """The camera of a view on a W x H picture. It slides the picture (a shift
+    lens) so there is always sky for the weather."""
+
+    def __init__(self, view: View, W: int, H: int):
+        import numpy as np
+
+        self.eye, tgt = np.array(view.eye, float), np.array(view.target, float)
+        self.fwd = (tgt - self.eye) / np.linalg.norm(tgt - self.eye)
+        right = np.array([self.fwd[1], -self.fwd[0], 0.0])
+        right /= np.linalg.norm(right)
+        self.basis = np.stack([right, np.cross(right, self.fwd), self.fwd])
+        self.f = W * 0.82
+        slope = self.f * self.fwd[2] / math.hypot(self.fwd[0], self.fwd[1])
+        self.horizon = max(H * 0.27, H * 0.5 + slope)
+        self.cx, self.cy = W / 2, self.horizon - slope
+
+    def spot(self, x: float, y: float, z: float) -> tuple[float, float, float] | None:
+        """Pixel and distance of a point, or None behind the camera."""
+        c = self.basis @ (x - self.eye[0], y - self.eye[1], z - self.eye[2])
+        if c[2] < 30:
+            return None
+        return self.cx + self.f * c[0] / c[2], self.cy - self.f * c[1] / c[2], float(c[2])
+
+
+def _placed(place: Place, view: View, size: tuple[int, int], font, names: set[str] | None = None) -> list[tuple]:
+    """(name, x, y of the text, y of the sight, box) that fit clear of the overlay."""
+    W, H = size
+    lens = _Lens(view, W, H)
+    out: list[tuple] = []
+    for name, x, y in place.landmarks:
+        if names is not None and name not in names:
+            continue
+        roof = _top(place, x, y)
+        low, high = lens.spot(x, y, roof), lens.spot(x, y, roof + 45)
+        if low is None or high is None or low[2] > 1600:
+            continue
+        half = font.getlength(name) / 2 + H * 0.012
+        box = (high[0] - half, high[1] - H * 0.045, high[0] + half, high[1])
+        if box[0] < 0 or box[2] > W or box[1] < H * 0.24 or low[1] > H * 0.84:
+            continue
+        if all(box[2] < o[4][0] or box[0] > o[4][2] or box[3] < o[4][1] or box[1] > o[4][3] for o in out):
+            out.append((name, high[0], high[1], low[1], box))
+    return out
+
+
+def sights_in(place: Place, view: View, size: tuple[int, int], font) -> set[str]:
+    """Which names a view has room for. Chosen once per leg, so none flicker."""
+    return {row[0] for row in _placed(place, view, size, font)[:5]}
+
+
+def name_sights(img, place: Place, view: View, names: set[str], font) -> None:
+    """Write the names of ``names`` over the picture, each on a thin pole."""
+    from PIL import ImageDraw
+
+    d = ImageDraw.Draw(img, "RGBA")
+    line = max(1, img.height // 480)
+    for name, x, y, foot, box in _placed(place, view, img.size, font, names):
+        d.line([(x, y), (x, foot)], fill=(255, 255, 255, 220), width=line)
+        d.rectangle(box, fill=(12, 18, 28, 190))
+        d.text((x, (box[1] + box[3]) / 2), name, font=font, fill=(240, 244, 248, 255), anchor="mm")
+
+
 # ---------------- drawing ----------------
 def _mix(a, b, t):
     t = max(0.0, min(1.0, t))
@@ -195,17 +325,8 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
 
     W, H = int(size[0] * supersample), int(size[1] * supersample)
     line = max(1, round(W / 1664))
-    eye, tgt = np.array(view.eye, float), np.array(view.target, float)
-    fwd = (tgt - eye) / np.linalg.norm(tgt - eye)
-    right = np.array([fwd[1], -fwd[0], 0.0])
-    right /= np.linalg.norm(right)
-    up = np.cross(right, fwd)
-    basis = np.stack([right, up, fwd])
-    f = W * 0.82
-    cx, cy = W / 2, H * 0.5
-    # Slide the picture (a shift lens) so there is always sky for the weather.
-    horizon = max(H * 0.27, cy + f * fwd[2] / math.hypot(fwd[0], fwd[1]))
-    cy = horizon - f * fwd[2] / math.hypot(fwd[0], fwd[1])
+    lens = _Lens(view, W, H)
+    eye, fwd, basis, f, cx, cy, horizon = lens.eye, lens.fwd, lens.basis, lens.f, lens.cx, lens.cy, lens.horizon
 
     def cam(xy, z):
         pts = np.column_stack([xy, np.full(len(xy), z)]) if np.isscalar(z) else np.column_stack([xy, z])

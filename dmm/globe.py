@@ -451,10 +451,12 @@ def render_opener(loc: dict, now: float, size: tuple[int, int], fps: float,
 
 def render_flyover(loc: dict, weather: dict, now: float, seconds: float, size: tuple[int, int], fps: float,
                    run_id: str = "") -> tuple[Clip, list[str]] | None:
-    """A turn around the real place, or None where the map has nothing to show."""
+    """A tour of the real place with its sights named, or None where the map has
+    nothing to show."""
     import time
 
     from . import place_scene
+    from .hud import _font
 
     started = time.perf_counter()
     try:
@@ -465,14 +467,21 @@ def render_flyover(loc: dict, weather: dict, now: float, seconds: float, size: t
     seconds = min(MAX_FLYOVER_S, max(2.0, seconds))
     held = _held(fps)
     steps = math.ceil(seconds * fps / held)
+    legs = place_scene.tour(place, seconds)
+    font = _font(max(12, int(size[1] * 0.026)))
+    names = [place_scene.sights_in(place, leg(0.5), size, font) for leg in legs]
     out = paths.sub_dir("clips", run_id) / "flyover.mp4" if run_id else paths.sub_dir("clips") / "flyover.mp4"
 
     def pictures():
         for i in range(steps):
-            t = i / max(1, steps - 1)
-            yield place_scene.draw(place, place_scene.orbit(place, t), weather, now, size, seed=3,
-                                   phase=i * held / fps, supersample=1.0 if size[1] > 700 else 1.6,
-                                   max_buildings=1200)
+            k = i * len(legs) // steps
+            first = math.ceil(k * steps / len(legs))
+            last = math.ceil((k + 1) * steps / len(legs)) - 1
+            view = legs[k]((i - first) / max(1, last - first))
+            img = place_scene.draw(place, view, weather, now, size, seed=3, phase=i * held / fps,
+                                   supersample=1.0 if size[1] > 700 else 1.6, max_buildings=1200)
+            place_scene.name_sights(img, place, view, names[k], font)
+            yield img
 
     n = _write_clip(pictures(), size, fps, held, out)
     return _clip("flyover", out, n, fps, started), place.credits

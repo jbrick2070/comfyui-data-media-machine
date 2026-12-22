@@ -164,3 +164,45 @@ def test_opener_still_works_offline(state_dir, replay, monkeypatch):
     monkeypatch.setattr(globe, "OPENER_S", 3.3)
     clip, credits = globe.render_opener(geo.locate("Lagos, NG", allow_online=False), 0.0, (416, 240), 12.0)
     assert clip["label"] == MAP_LABEL and clip["frames"] == 40 and credits == ["Globe: Natural Earth"]
+
+
+def test_flyover_changes_view_and_names_real_sights(replay_map):
+    from dmm import place_scene
+    from dmm.hud import _font
+
+    place = place_scene.load(*TIMBUKTU)
+    names = [n for n, _x, _y in place.landmarks]
+    assert "Musée MANUSCRIT" in names and len(names) == len(set(names))
+    assert "Famille El Oumrany" not in names                      # a look-out point, not a sight
+    legs = place_scene.tour(place, 36.0)
+    assert len(legs) == 4 and len(place_scene.tour(place, 4.0)) == 1
+    targets = {tuple(round(v) for v in leg(0.5).target) for leg in legs}
+    assert len(targets) == 4
+    size, font = (1280, 736), _font(19)
+    shown = [place_scene.sights_in(place, leg(0.5), size, font) for leg in legs]
+    assert sum(map(bool, shown)) >= 3
+    for name, x, y, foot, box in place_scene._placed(place, legs[1](0.5), size, font):
+        assert name in names and y < foot and box[0] >= 0 and box[2] <= size[0] and box[1] >= size[1] * 0.24
+
+
+def test_sights_drop_offices_shops_and_letters_the_font_lacks():
+    import numpy as np
+
+    from dmm.place_scene import _landmarks
+
+    def poi(name, cls, sub, x):
+        return (1, {"name": name, "class": cls, "subclass": sub}, [np.array([[float(x), 0.0]])])
+
+    rows = [poi("City Museum", "museum", "museum", 0), poi("Book Shop", "library", "books", 200),
+            poi("BLOCK B", "town_hall", "public_building", 400), poi("Some Clinic", "hospital", "clinic", 600),
+            poi("東京国立博物館", "museum", "museum", 800), poi("Далёкий музей", "museum", "museum", 900)]
+    assert [n for n, _x, _y in _landmarks(rows, lambda p: p)] == ["City Museum", "Далёкий музей"]
+
+
+def test_font_has_accented_letters():
+    from dmm.hud import _font
+
+    font = _font(24)
+    missing = bytes(font.getmask("\uffff"))
+    for c in "áíðþæöÞŁőşãçéĐạМοθ°©·–":
+        assert bytes(font.getmask(c)) != missing, c
