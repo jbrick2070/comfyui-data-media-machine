@@ -206,3 +206,15 @@ def test_font_has_accented_letters():
     missing = bytes(font.getmask("\uffff"))
     for c in "áíðþæöÞŁőşãçéĐạМοθ°©·–":
         assert bytes(font.getmask(c)) != missing, c
+
+
+@pytest.mark.parametrize("lat", [0.0, 34.05, 51.5, 64.14, -54.8, 69.65])
+def test_opener_ends_on_the_street_map_at_any_latitude(lat, state_dir, monkeypatch):
+    """At 64 degrees north the last step once fell back to a map without buildings."""
+    used = []
+    monkeypatch.setattr(maptiles, "features_near", lambda *_a, **_k: {"water": [1]})
+    monkeypatch.setattr(maptiles, "Elevation", lambda *_a: (_ for _ in ()).throw(maptiles.MapUnavailable("x")))
+    monkeypatch.setattr(globe.Opener, "_draw_tiles", lambda _s, _d, level, *_a: used.append(level[0]))
+    op = globe.Opener({"name": "X", "lat": lat, "lon": 20.0, "country": ""}, 0.0, (416, 240))
+    op.frame(globe.OPENER_S)
+    assert used == [14] and op.end_view == pytest.approx(globe.PIN_VIEW_M)

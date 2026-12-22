@@ -30,6 +30,11 @@ def set_clock_for_tests(fn=None) -> None:
     _clock = fn or time.time
 
 
+#: Answers that mean "ask again in a moment", and how long to wait before the one retry.
+BUSY = (429, 502, 503, 504)
+RETRY_AFTER_S = 1.5
+
+
 class Provider:
     id: ClassVar[str] = ""
     lane: ClassVar[str] = ""
@@ -49,9 +54,14 @@ class Provider:
     def get_json(self, url: str, **kwargs):
         headers = dict(self.extra_headers)
         headers.update(kwargs.pop("headers", {}) or {})
-        data, _ = net.fetch_json(url, allowed_hosts=self.hosts, timeout=kwargs.pop("timeout", self.timeout_s),
-                                 headers=headers, **kwargs)
-        return data
+        kwargs.setdefault("timeout", self.timeout_s)
+        try:
+            return net.fetch_json(url, allowed_hosts=self.hosts, headers=headers, **kwargs)[0]
+        except net.FetchError as exc:
+            if exc.status not in BUSY:
+                raise
+        time.sleep(RETRY_AFTER_S)         # one more try, then the next provider
+        return net.fetch_json(url, allowed_hosts=self.hosts, headers=headers, **kwargs)[0]
 
     def get_bytes(self, url: str, **kwargs) -> bytes:
         headers = dict(self.extra_headers)

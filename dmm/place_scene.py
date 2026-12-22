@@ -320,7 +320,7 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
     cloud = weather.get("cloud_pct") or 0
     key = synthetic_still._sky_key(alt > -6, cloud, cond, -6 < alt < 7 and cloud < 85)
     night = key == "night"
-    light = 0.34 if night else 0.62 if key in ("dusk", "day_storm") else 0.82 if key == "day_cloudy" else 1.0
+    light = 0.5 if night else 0.62 if key in ("dusk", "day_storm") else 0.82 if key == "day_cloudy" else 1.0
     top, hor = synthetic_still._SKIES[key]
 
     W, H = int(size[0] * supersample), int(size[1] * supersample)

@@ -40,6 +40,8 @@ DEFAULT_TIMEOUT = 12.0
 class FetchError(Exception):
     """A fetch that failed for a reason worth showing in a lane's error."""
 
+    status: int = 0        # the HTTP status, when there was one
+
 
 class HostNotAllowed(FetchError):
     pass
@@ -199,7 +201,9 @@ def fetch(url: str, *, allowed_hosts: tuple[str, ...] | list[str], timeout: floa
                 location = exc.headers.get("Location", "")
                 current = urllib.parse.urljoin(current, location)
                 continue
-            raise FetchError(f"HTTP {exc.code} from {host}") from exc
+            err = FetchError(f"HTTP {exc.code} from {host}")
+            err.status = exc.code
+            raise err from exc
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             reason = getattr(exc, "reason", exc)
             raise FetchError(f"{host}: {type(reason).__name__}") from exc

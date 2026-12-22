@@ -136,13 +136,16 @@ class Opener:
         got = []
         for z in LEVELS:
             try:
-                feats = maptiles.features_near(self.lat, self.lon, z, TILE_LAYERS)
+                # tiles cover less ground far from the equator: take more there
+                tile_w = maptiles.tile_width_m(self.lat, z)
+                span = 3 if z == LEVELS[-1] and tile_w < PIN_VIEW_M else 2
+                feats = maptiles.features_near(self.lat, self.lon, z, TILE_LAYERS, span=span)
             except MapUnavailable as exc:
                 self.notes.append("map level %d: %s" % (z, paths.redact(str(exc))))
                 break
             if not any(feats.values()):
                 break                         # nothing mapped here (open sea)
-            got.append((z, maptiles.tile_width_m(self.lat, z), feats))
+            got.append((z, tile_w * (span - 1), feats))
         self.levels = got
         if got:
             self.credits.append(maptiles.MAP_CREDIT)
@@ -245,7 +248,7 @@ class Opener:
             stroke(self.world[detail], COAST, line)
 
         # the closest map level that covers the whole picture
-        usable = [lv for lv in self.levels if width_m <= lv[1]]
+        usable = [lv for lv in self.levels if width_m <= lv[1] * 1.001]     # the zoom ends on a rounded value
         if usable:
             self._draw_tiles(d, usable[-1], width_m, W, H, line, lat, lon)
 
@@ -260,7 +263,9 @@ class Opener:
         rho2 = gx ** 2 + gy ** 2
         gz = np.sqrt(np.clip(1 - rho2, 0, 1))
         up = (gx[..., None] * east + gy[..., None] * north + gz[..., None] * centre) @ sun
-        dark = np.clip((0.06 - up) / 0.24, 0, 1) * 150
+        # full night on the globe, a lighter tint over streets so they stay readable
+        close = max(0.0, min(1.0, math.log(2e6 / width_m) / math.log(2e6 / 2e5)))
+        dark = np.clip((0.06 - up) / 0.24, 0, 1) * (150 - 85 * close)
         shade = Image.fromarray(dark.astype(np.uint8), "L").resize((W, H), Image.BILINEAR)
         if whole:
             edge = Image.new("L", (W, H), 0)

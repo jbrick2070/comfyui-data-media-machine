@@ -160,8 +160,10 @@ def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, us
     roles = [ROLE_ORDER[i % len(ROLE_ORDER)] for i in range(max(1, n_shots))]
     notes: list[str] = []
     credits: list[str] = []
-    camera_roles = [r for r in roles if r != "wide"]
-    cams = _try_cameras(bundle, len(camera_roles), notes) if use_cameras else []
+    satellite = _satellite(bundle, notes) if use_satellite and "wide" in roles else None
+    # With no satellite picture (cloud, polar night), a camera takes the wide shot too.
+    wanted = sum(1 for r in roles if r != "wide" or satellite is None)
+    cams = _try_cameras(bundle, wanted, notes) if use_cameras else []
     if not use_cameras:
         notes.append("cameras switched off")
     place = None
@@ -170,13 +172,11 @@ def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, us
     for i, role in enumerate(roles):
         sid = f"s{i + 1:02d}"
         img, kind, label, cam_info = None, SRC_SYNTHETIC, SYNTHETIC_LABEL, {}
-        if role == "wide" and use_satellite:
-            img = _satellite(bundle, notes)
-            if img is not None:
-                kind, label = SRC_SATELLITE, f"{SATELLITE_LABEL}, {gibs_day()}"
-                if GIBS_CREDIT not in credits:
-                    credits.append(GIBS_CREDIT)
-        elif role != "wide" and cams:
+        if role == "wide" and satellite is not None:
+            img, kind, label = satellite, SRC_SATELLITE, f"{SATELLITE_LABEL}, {gibs_day()}"
+            if GIBS_CREDIT not in credits:
+                credits.append(GIBS_CREDIT)
+        elif cams:
             cam, frame, prov = cams.pop(0)
             img = camera_health.decode(frame.jpeg)
             kind = SRC_CAMERA

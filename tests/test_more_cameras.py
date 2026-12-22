@@ -18,9 +18,9 @@ def test_new_networks_give_labelled_credited_shots(place, provider, credit, repl
     bundle = {"run_id": "", "location": loc, "lanes": {}, "credits": [], "created_at": 0}
     shots, credits, notes = choose_scenes(bundle, 3, use_satellite=False, use_map=False)
     cams = [s for s in shots if s["source_kind"] == SRC_CAMERA]
-    assert len(cams) == 2, notes
+    assert len(cams) == 3, notes          # no satellite picture, so a camera takes the wide shot
     assert all(s["label"].startswith(CAMERA_LABEL) and s["camera"]["provider"] == provider for s in cams)
-    assert len({s["camera"]["name"] for s in cams}) == 2
+    assert len({s["camera"]["name"] for s in cams}) >= 2
     assert any(credit in c for c in credits)
 
 
@@ -36,3 +36,30 @@ def test_views_from_one_pole_do_not_crowd_out_other_spots():
 
     cams = [cam("a1", 1.0, 0.3), cam("a2", 1.0, 0.3), cam("a3", 1.0, 0.3), cam("b1", 1.01, 1.1), cam("far", 1.3, 40.0)]
     assert [c.id for c in _spread(cams)] == ["a1", "b1", "a2", "a3", "far"]
+
+
+def test_a_busy_feed_gets_one_more_try_and_a_missing_one_does_not(monkeypatch):
+    from dmm import net
+    from dmm.providers import base
+
+    calls = []
+
+    def fake(status, then=None):
+        def fetch_json(url, **_kw):
+            calls.append(url)
+            if then is not None and len(calls) > 1:
+                return then, None
+            err = net.FetchError("HTTP %d" % status)
+            err.status = status
+            raise err
+        return fetch_json
+
+    monkeypatch.setattr(base, "RETRY_AFTER_S", 0.0)
+    monkeypatch.setattr(net, "fetch_json", fake(429, {"ok": 1}))
+    assert base.Provider().get_json("https://x") == {"ok": 1} and len(calls) == 2
+    for status, tries in ((429, 2), (404, 1)):
+        calls.clear()
+        monkeypatch.setattr(net, "fetch_json", fake(status))
+        with pytest.raises(net.FetchError):
+            base.Provider().get_json("https://x")
+        assert len(calls) == tries

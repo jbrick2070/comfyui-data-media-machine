@@ -56,7 +56,7 @@ def data_lines(bundle: dict, now: float) -> tuple[str, str]:
         t = w["temp_c"] * 9 / 5 + 32 if unit_t == "F" else w["temp_c"]
         top.append(f"{round(t)}°{unit_t}")
     strip = []
-    if w.get("condition"):
+    if w.get("condition") and w["condition"] != "no weather reported":
         strip.append(w["condition"].upper())
     if w.get("wind_kmh") is not None:
         v = w["wind_kmh"] / 1.609 if unit_v == "mph" else w["wind_kmh"]
