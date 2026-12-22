@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from dmm import paths
-from dmm.contracts import SRC_SYNTHETIC
+from dmm.contracts import SRC_MAP, SRC_SYNTHETIC
 
 REPO = Path(__file__).resolve().parent.parent
 FFMPEG = shutil.which("ffmpeg")
@@ -161,6 +161,10 @@ def test_whole_graph(place, replay, state_dir, monkeypatch):
 
     monkeypatch.setattr(voice_pkg, "speak", fake_speak)
 
+    from dmm import globe
+
+    monkeypatch.setattr(globe, "OPENER_S", 3.6)     # the same path, fewer pictures to draw
+
     prompt = _builder().api_prompt("16gb", place)
     prompt["3"]["inputs"].update(use_cameras=False, use_satellite=False)  # no camera fixtures here
     prompt["4"]["inputs"]["llm_rewrite"] = False                          # no Qwen in CI
@@ -173,7 +177,9 @@ def test_whole_graph(place, replay, state_dir, monkeypatch):
     assert abs(v - a) <= 1 / 24 + 1e-3
     manifest = json.loads(final.with_suffix(".json").read_text(encoding="utf-8"))
     assert manifest_problems(manifest) == []
-    assert all(c["source_kind"] == SRC_SYNTHETIC for c in manifest["clips"])
+    kinds = [c["source_kind"] for c in manifest["clips"]]
+    assert kinds[0] == SRC_MAP and manifest["clips"][0]["shot_id"] == "opener"
+    assert kinds[1:] == [SRC_SYNTHETIC] * 3
 
     run_id = done["3"][1]["run_id"]
     stages = [s["stage"] for s in stagelog.read(run_id)]

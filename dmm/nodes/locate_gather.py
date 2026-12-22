@@ -105,6 +105,8 @@ class DMMSceneSource:
                 "use_cameras": ("BOOLEAN", {"default": True}),
                 "use_satellite": ("BOOLEAN", {"default": True}),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 2**31 - 1}),
+                "use_map": ("BOOLEAN", {"default": True, "tooltip":
+                            "Draw the real streets and buildings (OpenStreetMap) when there is no camera"}),
             }
         }
 
@@ -112,12 +114,12 @@ class DMMSceneSource:
     def IS_CHANGED(cls, **_kwargs):
         return time.time()  # camera frames change every minute
 
-    def run(self, bundle, shots, use_cameras, use_satellite, seed):
+    def run(self, bundle, shots, use_cameras, use_satellite, seed, use_map=True):
         from ..record import write_stage
         from ..scene import choose_scenes
 
         shot_list, credits, notes = choose_scenes(bundle, n_shots=int(shots), use_cameras=bool(use_cameras),
-                                                  use_satellite=bool(use_satellite), seed=int(seed))
+                                                  use_satellite=bool(use_satellite), seed=int(seed), use_map=bool(use_map))
         out = dict(bundle)
         out["credits"] = list(bundle.get("credits", [])) + [c for c in credits if c not in bundle.get("credits", [])]
         if bundle.get("run_id"):

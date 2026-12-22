@@ -49,13 +49,14 @@ def graph(tier: str, place: str = "Los Angeles, US", seed: int = 0) -> list:
         (1, "DMM_Locate", {"place": place, "radius_km": 50.0, "allow_online_lookup": True}),
         (2, "DMM_Gather", {"location": (1, 0), "deadline_s": 30, "include_flights": True}),
         (3, "DMM_SceneSource", {"bundle": (2, 0), "shots": s["shots"], "use_cameras": True,
-                                "use_satellite": True, "seed": seed}),
+                                "use_satellite": True, "seed": seed, "use_map": True}),
         (4, "DMM_Script", {"bundle": (3, 1), "style": "calm documentary",
                            "llm_rewrite": s["llm_rewrite"], "seed": seed, "shots": (3, 0)}),
         (5, "DMM_Render", {"shots": (3, 0), "tier": tier, "seed": seed}),
         (6, "DMM_Voice", {"script": (4, 0), "voice": "af_heart", "speed": 1.0}),
         (7, "DMM_Assemble", {"clips": (5, 0), "voice": (6, 0), "filename": "dmm_report_" + tier,
-                             "hud_style": "minimal", "music": "data ambient", "bundle": (3, 1)}),
+                             "hud_style": "minimal", "music": "data ambient", "opener": "globe", "flyover_fill": True,
+                             "bundle": (3, 1)}),
     ]
 
 

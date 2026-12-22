@@ -37,6 +37,36 @@ def _music_to_wav(music) -> str | None:
     return paths.to_rel(out)
 
 
+def _with_map_clips(clips: list, voice: dict, bundle: dict | None, opener: bool, fill: bool) -> tuple[list, dict | None]:
+    """Add the shared globe opener, and a closing flyover when the narration is
+    longer than the picture. Returns new clips and a bundle with their credits."""
+    if not clips or not bundle or not (opener or fill):
+        return clips, bundle
+    import time
+
+    from .. import globe, paths
+    from ..assemble.mux import CROSSFADE_S, _video_size
+
+    size = _video_size(paths.from_rel(clips[0]["mp4_path"]))
+    fps = float(clips[0].get("fps") or 24)
+    loc, now, run_id = bundle["location"], time.time(), bundle.get("run_id", "")
+    out, credits = list(clips), list(bundle.get("credits", []))
+    if opener:
+        clip, owed = globe.render_opener(loc, now, size, fps, run_id)
+        out.insert(0, clip)
+        credits += [c for c in owed if c not in credits]
+    if fill:
+        shown = sum(float(c.get("frames", 0)) / float(c.get("fps") or fps) for c in out) - CROSSFADE_S * (len(out) - 1)
+        missing = float(voice.get("seconds", 0)) - shown
+        if missing > 1.0:
+            weather = (bundle.get("lanes", {}).get("weather") or {}).get("data") or {}
+            made = globe.render_flyover(loc, weather, now, missing + CROSSFADE_S + 0.5, size, fps, run_id)
+            if made:
+                out.append(made[0])
+                credits += [c for c in made[1] if c not in credits]
+    return out, dict(bundle, credits=credits)
+
+
 class DMMAssemble:
     CATEGORY = "DataMediaMachine"
     FUNCTION = "execute"
@@ -58,6 +88,12 @@ class DMMAssemble:
                 "music": (["data ambient", "off"], {"default": "data ambient",
                                                    "tooltip": "A quiet score from the weather, ducked under the voice. "
                                                               "A connected music_audio input takes its place."}),
+                "opener": (["globe", "off"], {"default": "globe", "tooltip":
+                           "Every report opens on the same globe, which turns and zooms down to the place. "
+                           "Needs the bundle input."}),
+                "flyover_fill": ("BOOLEAN", {"default": True, "tooltip":
+                                 "When the narration outlasts the shots, fly around the real buildings "
+                                 "instead of freezing the last frame. Needs the bundle input."}),
             },
             "optional": {
                 "bundle": (T_BUNDLE,),
@@ -66,7 +102,7 @@ class DMMAssemble:
         }
 
     def execute(self, clips, voice, filename="dmm_report", hud_style="minimal", music="data ambient",
-                bundle=None, music_audio=None):
+                opener="globe", flyover_fill=True, bundle=None, music_audio=None):
         from ..acceptance import check_clips
         from ..assemble import mux_report
         from ..hud import burn_overlays
@@ -78,7 +114,8 @@ class DMMAssemble:
         with stage("assemble", run_id):
             # The label overlay is part of assembly, not an option: a synthetic or
             # satellite shot can never reach the output unlabelled.
-            burned = burn_overlays(list(clips or []), bundle=bundle, style=hud_style)
+            clips, bundle = _with_map_clips(list(clips or []), voice, bundle, opener == "globe", bool(flyover_fill))
+            burned = burn_overlays(clips, bundle=bundle, style=hud_style)
             check_clips(burned)
             music_wav = _music_to_wav(music_audio)
             if music_wav is None and music == "data ambient":

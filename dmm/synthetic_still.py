@@ -36,6 +36,46 @@ def _sky_key(is_day: bool | None, cloud_pct, condition: str, golden: bool) -> st
     return "day_clear"
 
 
+def _clouds(img: Image.Image, weather: dict, key: str, horizon: int, rng: random.Random) -> Image.Image:
+    w, h = img.size
+    s = w / WIDTH
+    layer = Image.new("L", img.size, 0)
+    cd = ImageDraw.Draw(layer)
+    cover = weather.get("cloud_pct")
+    for _ in range(int((20 if cover is None else cover) / 4)):
+        cx, cy = rng.randint(int(-100 * s), w), rng.randint(0, max(1, int(horizon * 0.7)))
+        r = rng.randint(int(60 * s), int(220 * s))
+        cd.ellipse([cx - r, cy - r // 3, cx + r, cy + r // 3], fill=rng.randint(60, 160))
+    layer = layer.filter(ImageFilter.GaussianBlur(28 * s))
+    tint = (70, 74, 86) if key in ("night", "day_storm") else (236, 238, 242)
+    return Image.composite(Image.new("RGB", img.size, tint), img, layer)
+
+
+def _weather_marks(img: Image.Image, weather: dict, rng: random.Random, phase: float = 0.0) -> Image.Image:
+    """Rain, snow and fog over the picture. Rain leans with the measured wind;
+    ``phase`` (seconds) moves the drops for an animated scene."""
+    cond = (weather.get("condition") or "").lower()
+    w, h = img.size
+    s = w / WIDTH
+    px = ImageDraw.Draw(img)
+    if any(k in cond for k in ("rain", "drizzle", "shower", "thunder")):
+        lean = min(20.0, 3 + (weather.get("wind_kmh") or 0) * 0.3)
+        for _ in range(900 if "heavy" in cond else 450):
+            x, y = rng.randint(0, w), rng.randint(0, h)
+            y = (y + phase * 1100 * s) % h
+            x = (x - phase * 1100 * s * lean / 22) % w
+            px.line([(x, y), (x - lean * s, y + 22 * s)], fill=(190, 200, 215), width=max(1, round(s)))
+    if "snow" in cond:
+        drift = (weather.get("wind_kmh") or 0) * 4 * s
+        for _ in range(700):
+            x, y, r = rng.randint(0, w), rng.randint(0, h), rng.randint(1, 3) * s
+            x, y = (x + phase * drift) % w, (y + phase * 130 * s) % h
+            px.ellipse([x - r, y - r, x + r, y + r], fill=(245, 245, 250))
+    if "fog" in cond:
+        img = Image.blend(img, Image.new("RGB", img.size, (196, 198, 202)), 0.45)
+    return img
+
+
 def render(weather: dict, seed: int = 0, golden_hour: bool = False, marine: dict | None = None) -> Image.Image:
     rng = random.Random(seed)  # noqa: S311 -- drawing, not security
     cond = (weather.get("condition") or "").lower()
@@ -67,27 +107,5 @@ def render(weather: dict, seed: int = 0, golden_hour: bool = False, marine: dict
                     wx, wy = rng.randint(x + 4, x + w - 6), rng.randint(horizon - h + 4, horizon - 6)
                     px.rectangle([wx, wy, wx + 4, wy + 5], fill=(230, 200, 120))
             x += w + rng.randint(0, 24)
-    # clouds
-    clouds = Image.new("L", (WIDTH, HEIGHT), 0)
-    cd = ImageDraw.Draw(clouds)
-    for _ in range(int((weather.get("cloud_pct") or 20) / 4)):
-        cx, cy = rng.randint(-100, WIDTH), rng.randint(0, int(horizon * 0.7))
-        r = rng.randint(60, 220)
-        cd.ellipse([cx - r, cy - r // 3, cx + r, cy + r // 3], fill=rng.randint(60, 160))
-    clouds = clouds.filter(ImageFilter.GaussianBlur(28))
-    tint = (70, 74, 86) if key in ("night", "day_storm") else (236, 238, 242)
-    img = Image.composite(Image.new("RGB", img.size, tint), img, clouds)
-    px = ImageDraw.Draw(img)
-    # precipitation and fog
-    if any(w in cond for w in ("rain", "drizzle", "shower", "thunder")):
-        n = 900 if "heavy" in cond else 450
-        for _ in range(n):
-            x, y = rng.randint(0, WIDTH), rng.randint(0, HEIGHT)
-            px.line([(x, y), (x - 6, y + 22)], fill=(190, 200, 215), width=1)
-    if "snow" in cond:
-        for _ in range(700):
-            x, y, r = rng.randint(0, WIDTH), rng.randint(0, HEIGHT), rng.randint(1, 3)
-            px.ellipse([x - r, y - r, x + r, y + r], fill=(245, 245, 250))
-    if "fog" in cond:
-        img = Image.blend(img, Image.new("RGB", img.size, (196, 198, 202)), 0.45)
-    return img
+    img = _clouds(img, weather, key, horizon, rng)
+    return _weather_marks(img, weather, rng)

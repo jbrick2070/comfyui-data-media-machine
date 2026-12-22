@@ -11,6 +11,13 @@ A rebuild of Data Media Machine. Any place on Earth, not only Los Angeles.
 * Live cameras from Caltrans, Digitraffic, data.gov.sg and TfL, with frame
   health checks. NASA GIBS satellite wide shots and drawn scenes fill the gaps,
   always labelled on screen.
+* Every report opens on the same globe, which turns and zooms down to a pin on
+  the place, with the real day and night sides.
+* Drawn scenes use the real streets, buildings, water and hills from open map
+  data, with the real sun position and weather, almost anywhere on Earth.
+* When the narration outlasts the shots, a flyover of the real buildings fills
+  the time; before, the last frame froze.
+* On-screen credits wrap instead of running off the picture.
 * Script from the data in local units; optional Qwen3.5-4B rewrite guarded by a
   number check.
 * Kokoro ONNX voice (28 English voices); a numpy music bed built from the

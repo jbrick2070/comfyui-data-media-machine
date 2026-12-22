@@ -1,7 +1,8 @@
 # Data Media Machine 4.0
 
-Type a place anywhere on Earth and get a 60 to 90 second local report: live
-cameras near it when there are any, then the weather, air, sea, quakes, alerts,
+Type a place anywhere on Earth and get a short narrated local report
+(usually 30 to 45 seconds): it opens on a globe that turns and zooms down to the
+place, then shows live cameras near it when there are any, then the weather, air, sea, quakes, alerts,
 hazards and flights overhead, voiced by Kokoro and cut to video with LTX-2.5
 Distilled on your own GPU. Every data feed is free and needs no account or key.
 Everything runs locally once the models are on disk.
@@ -16,11 +17,11 @@ in CI; the video lane and the Qwen rewrite still need a soak run on a real GPU
 |---|---|
 | DMM Locate | Finds the place in a bundled offline table (GeoNames), or asks Open-Meteo's geocoder. Accepts `City`, `City, Country` or `lat, lon`. |
 | DMM Gather | Fetches every data lane at once with a hard deadline. A lane that fails is marked unavailable and left out of the script; the run never stops for it. |
-| DMM Scene Source | Picks shots: live cameras first (frames checked for dark, placeholder, stale and frozen), a NASA GIBS satellite wide shot, and a drawn scene from the data when nothing else is there. |
+| DMM Scene Source | Picks shots: live cameras first (frames checked for dark, placeholder, stale and frozen), a NASA GIBS satellite wide shot, and otherwise a drawing of the real streets and buildings there, lit by the real sun and weather. |
 | DMM Script | Turns the data into short spoken facts in local units. The optional Qwen3.5-4B rewrite is kept only if every number survives it unchanged. |
 | DMM Voice (Kokoro) | Reads the script with one of 28 English Kokoro voices (ONNX, CPU or GPU). |
 | DMM Render (LTX-2.5) | Animates each still into a silent clip. Tiers: `16gb`, `24gb`, `8gb_lite`. |
-| DMM Assemble Report | Burns in labels, place, time and credits; adds a quiet music bed made from the weather (or your own audio); muxes to one MP4 with audio and video lengths checked. |
+| DMM Assemble Report | Adds the globe opener, and a flyover of the real buildings when the narration outlasts the shots; burns in labels, place, time and credits; adds a quiet music bed made from the weather (or your own audio); muxes to one MP4 with audio and video lengths checked. |
 
 Ready-made graphs for each tier are in `example_workflows/` (they also appear
 in ComfyUI's workflow templates browser).
@@ -31,7 +32,10 @@ Each shot says what it is, on screen, and these labels cannot be switched off:
 
 * Live camera shots name the camera, its operator and the frame time.
 * Satellite shots read "Satellite view, NASA GIBS".
-* Drawn shots read "No live view nearby, scene drawn from data".
+* Drawn shots read "No live view nearby, scene drawn from data". Building
+  outlines, roads, water and hills are mapped; a building whose height is not
+  on record is drawn low with dashed edges.
+* The opener and flyover read "Animated map drawn from open data, not a live view".
 
 Assembly refuses to write a report if any non-camera shot lacks its label.
 
@@ -78,6 +82,9 @@ keep them if you publish a report.
 | Hazards | GDACS | free use with credit |
 | Flights | adsb.fi, then airplanes.live, then The OpenSky Network | **non-commercial** use |
 | Cameras | Caltrans; Fintraffic / digitraffic.fi (CC BY 4.0); LTA via data.gov.sg (Singapore Open Data Licence); Powered by TfL Open Data | as listed |
+| Globe outlines | Natural Earth (bundled) | public domain |
+| Streets, buildings, water | OpenStreetMap contributors, OpenMapTiles, via OpenFreeMap | ODbL, credit required |
+| Elevation | Mapzen terrain tiles (AWS Open Data) | credit given |
 | Satellite | NASA GIBS / Worldview | public, credit requested |
 
 The flight feeds allow non-commercial use only. If you use DMM commercially,

@@ -145,7 +145,8 @@
     true,
     true,
     0,
-    "fixed"
+    "fixed",
+    true
    ]
   },
   {
@@ -333,7 +334,9 @@
    "widgets_values": [
     "dmm_report_24gb",
     "minimal",
-    "data ambient"
+    "data ambient",
+    "globe",
+    true
    ]
   }
  ],

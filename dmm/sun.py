@@ -103,3 +103,25 @@ def next_event(lat: float, lon: float, tz: str, when: datetime) -> tuple[str, da
 def golden_hour(lat: float, lon: float, tz: str, when: datetime, minutes: int = 60) -> bool:
     nxt = next_event(lat, lon, tz, when)
     return bool(nxt and nxt[0] == "sunset" and (nxt[1] - when).total_seconds() <= minutes * 60)
+
+
+def subsolar_point(unix: float) -> tuple[float, float]:
+    """(lat, lon) where the sun is straight overhead at this moment
+    (low-precision almanac formula, good to a small fraction of a degree)."""
+    d = unix / 86400.0 + 2440587.5 - 2451545.0
+    g = math.radians((357.529 + 0.98560028 * d) % 360)
+    q = (280.459 + 0.98564736 * d) % 360
+    lam = math.radians(q + 1.915 * math.sin(g) + 0.020 * math.sin(2 * g))
+    eps = math.radians(23.439 - 0.00000036 * d)
+    ra = math.degrees(math.atan2(math.cos(eps) * math.sin(lam), math.cos(lam)))
+    gmst = (280.46061837 + 360.98564736629 * d) % 360
+    return math.degrees(math.asin(math.sin(eps) * math.sin(lam))), (ra - gmst + 540) % 360 - 180
+
+
+def sun_position(lat: float, lon: float, unix: float) -> tuple[float, float]:
+    """(altitude, azimuth) of the sun in degrees; azimuth clockwise from north."""
+    slat, slon = subsolar_point(unix)
+    p, s, h = math.radians(lat), math.radians(slat), math.radians(lon - slon)
+    alt = math.asin(math.sin(p) * math.sin(s) + math.cos(p) * math.cos(s) * math.cos(h))
+    az = math.atan2(-math.sin(h) * math.cos(s), math.sin(s) * math.cos(p) - math.cos(s) * math.sin(p) * math.cos(h))
+    return math.degrees(alt), math.degrees(az) % 360

@@ -26,11 +26,13 @@ LaneStatus = Literal["live", "stale", "unavailable"]
 SRC_CAMERA = "camera"
 SRC_SATELLITE = "satellite"
 SRC_SYNTHETIC = "synthetic"
-SourceKind = Literal["camera", "satellite", "synthetic"]
+SRC_MAP = "map"
+SourceKind = Literal["camera", "satellite", "synthetic", "map"]
 
 #: Burned onto every shot that is not a live camera frame. Cannot be turned off.
 SYNTHETIC_LABEL = "No live view nearby, scene drawn from data"
 SATELLITE_LABEL = "Satellite view, NASA GIBS"
+MAP_LABEL = "Animated map drawn from open data, not a live view"
 
 # ---- VRAM tiers ----
 TIER_16GB = "16gb"

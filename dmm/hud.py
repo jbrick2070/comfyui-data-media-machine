@@ -91,10 +91,19 @@ def overlay_image(size: tuple[int, int], label: str, top: str = "", strip: str =
         d.rectangle([0, ly, lw + 2 * pad, ly + int(44 * scale)], fill=(0, 0, 0, 170))
         d.text((pad, ly + int(9 * scale)), label, font=mid, fill=(255, 220, 120, 255))
     if credits:
-        cw = d.textlength(credits, font=small)
-        cy = int(70 * scale)
-        d.rectangle([w - cw - 2 * pad, cy, w, cy + int(32 * scale)], fill=(0, 0, 0, 140))
-        d.text((w - cw - pad, cy + int(6 * scale)), credits, font=small, fill=(230, 230, 230, 255))
+        # one source after another, wrapped so that no credit runs off the picture
+        lines: list[str] = []
+        for part in credits.split(" · "):
+            joined = f"{lines[-1]} · {part}" if lines else part
+            if lines and d.textlength(joined, font=small) <= w * 0.6:
+                lines[-1] = joined
+            else:
+                lines.append(part)
+        cw = max(d.textlength(t, font=small) for t in lines)
+        cy, step = int(70 * scale), max(11, int(24 * scale))
+        d.rectangle([w - cw - 2 * pad, cy, w, cy + step * len(lines) + int(10 * scale)], fill=(0, 0, 0, 140))
+        for n, t in enumerate(lines):
+            d.text((w - cw - pad, cy + int(6 * scale) + n * step), t, font=small, fill=(230, 230, 230, 255))
     return img
 
 
@@ -121,7 +130,8 @@ def burn_overlays(clips: list[Clip], bundle: dict | None = None, now: float | No
         size = _video_size(src)
         png = out_dir / f"{Path(src).stem}_hud.png"
         last = i == len(clips) - 1
-        overlay_image(size, clip.get("label", ""), top, strip, credits if last else "", style).save(png)
+        opener = clip["shot_id"] == "opener"      # it carries its own title
+        overlay_image(size, clip.get("label", ""), "" if opener else top, "" if opener else strip, credits if last else "", style).save(png)
         dst = out_dir / f"{Path(src).stem}_hud.mp4"
         _run([ff, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-i", str(png),
               "-filter_complex", "[0:v][1:v]overlay=0:0:format=auto,format=yuv420p",

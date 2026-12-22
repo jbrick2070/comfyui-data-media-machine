@@ -1,5 +1,6 @@
 """Choose the picture for each shot: a live camera when one is healthy, a
-satellite tile for the wide shot, otherwise a still drawn from the data.
+satellite tile for the wide shot, otherwise a still drawn from the data: the
+real streets and buildings from open map data where the map has them.
 
 Honesty rules enforced here:
   * a shot is ``camera`` only if a real frame passed every health check;
@@ -12,9 +13,10 @@ from __future__ import annotations
 import io
 from datetime import datetime, timezone
 
-from . import camera_health, net, paths, synthetic_still
+from . import camera_health, net, paths, place_scene, synthetic_still
 from .contracts import (SATELLITE_LABEL, SRC_CAMERA, SRC_SATELLITE, SRC_SYNTHETIC, SYNTHETIC_LABEL, Bundle,
                         Shot)
+from .maptiles import MapUnavailable
 from .providers import base
 from .providers.cameras import (CAMERA_PROVIDERS, GIBS_CREDIT, GIBS_HOSTS, GIBS_LAYERS, cameras_near, gibs_day,
                                 gibs_url)
@@ -64,7 +66,7 @@ def _save_still(img, run_id: str, shot_id: str) -> str:
     return paths.to_rel(path)
 
 
-def motion_prompt(role: str, kind: str, weather: dict, tod: str) -> str:
+def motion_prompt(role: str, kind: str, weather: dict, tod: str, mapped: bool = False) -> str:
     cond = weather.get("condition") or "calm"
     wind = weather.get("wind_kmh") or 0
     motion = []
@@ -75,6 +77,9 @@ def motion_prompt(role: str, kind: str, weather: dict, tod: str) -> str:
     elif kind == SRC_SATELLITE:
         frame = "A slow, steady push-in over a satellite view of the region from high above"
         motion.append("clouds drift slowly")
+    elif mapped:
+        frame = "A clean vector illustration of a city seen from above, buildings and roads fixed in place"
+        motion.append("clouds drift slowly while every building keeps its exact shape")
     else:
         frame = "An illustrated, painterly scene of the place drawn from weather data, not a real camera"
         motion.append("soft ambient motion")
@@ -133,7 +138,7 @@ def _satellite(bundle: Bundle, notes: list[str]):
 
 
 def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, use_satellite: bool = True,
-                  seed: int = 0) -> tuple[list[Shot], list[str], list[str]]:
+                  seed: int = 0, use_map: bool = True) -> tuple[list[Shot], list[str], list[str]]:
     """Return (shots, credits owed, notes on what was tried)."""
     loc = bundle["location"]
     weather = (bundle["lanes"].get("weather") or {}).get("data") or {}
@@ -147,6 +152,8 @@ def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, us
     cams = _try_cameras(bundle, len(camera_roles), notes) if use_cameras else []
     if not use_cameras:
         notes.append("cameras switched off")
+    place = None
+    map_tried = not use_map
     shots: list[Shot] = []
     for i, role in enumerate(roles):
         sid = f"s{i + 1:02d}"
@@ -167,12 +174,23 @@ def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, us
                         "distance_km": cam.distance_km, "observed_at": frame.observed_at}
             if prov.credit and prov.credit not in credits:
                 credits.append(prov.credit)
+        if img is None and not map_tried:
+            map_tried = True
+            try:
+                place = place_scene.load(loc["lat"], loc["lon"])
+                credits += [c for c in place.credits if c not in credits]
+            except MapUnavailable as exc:
+                notes.append(f"map: {paths.redact(str(exc))}")
+        mapped = img is None and place is not None
         if img is None:
-            img = synthetic_still.render(weather, seed=seed + i, marine=marine)
+            if mapped:
+                img = place_scene.draw(place, place_scene.view_for(place, role, i), weather, base.now(), seed=seed + i)
+            else:
+                img = synthetic_still.render(weather, seed=seed + i, marine=marine)
             kind, label, cam_info = SRC_SYNTHETIC, SYNTHETIC_LABEL, {}
         still = _save_still(img, bundle.get("run_id", ""), sid)
         shots.append(Shot(shot_id=sid, role=role, source_kind=kind, still_path=still, label=label,
-                          camera=cam_info, prompt=motion_prompt(role, kind, weather, tod), frames=DEFAULT_FRAMES))
+                          camera=cam_info, prompt=motion_prompt(role, kind, weather, tod, mapped), frames=DEFAULT_FRAMES))
     validate_shots(shots)
     return shots, credits, notes
 

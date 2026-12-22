@@ -6,7 +6,7 @@ refuse on any mismatch that would mislead a viewer.
 """
 from __future__ import annotations
 
-from .contracts import SATELLITE_LABEL, SRC_CAMERA, SRC_SATELLITE, SRC_SYNTHETIC, SYNTHETIC_LABEL
+from .contracts import MAP_LABEL, SATELLITE_LABEL, SRC_CAMERA, SRC_MAP, SRC_SATELLITE, SRC_SYNTHETIC, SYNTHETIC_LABEL
 
 
 class AcceptanceError(ValueError):
@@ -22,12 +22,14 @@ def clip_problems(clips: list[dict]) -> list[str]:
         sid = c.get("shot_id", "?")
         kind = c.get("source_kind")
         label = c.get("label") or ""
-        if kind not in (SRC_CAMERA, SRC_SATELLITE, SRC_SYNTHETIC):
+        if kind not in (SRC_CAMERA, SRC_SATELLITE, SRC_SYNTHETIC, SRC_MAP):
             out.append(f"{sid}: unknown source kind {kind!r}")
         if kind == SRC_SYNTHETIC and label != SYNTHETIC_LABEL:
             out.append(f"{sid}: synthetic shot without the synthetic label")
         if kind == SRC_SATELLITE and not label.startswith(SATELLITE_LABEL):
             out.append(f"{sid}: satellite shot without the satellite label")
+        if kind == SRC_MAP and label != MAP_LABEL:
+            out.append(f"{sid}: map animation without the map label")
         if kind == SRC_CAMERA and not label.startswith("Live camera:"):
             out.append(f"{sid}: camera shot without its camera label")
         if not c.get("label_burned"):
@@ -54,4 +56,6 @@ def manifest_problems(manifest: dict) -> list[str]:
     for c in manifest.get("clips", []):
         if c.get("source_kind") == SRC_SYNTHETIC and c.get("label") != SYNTHETIC_LABEL:
             out.append(f"{c.get('shot_id', '?')}: synthetic clip not labelled in the manifest")
+        if c.get("source_kind") == SRC_MAP and c.get("label") != MAP_LABEL:
+            out.append(f"{c.get('shot_id', '?')}: map animation not labelled in the manifest")
     return out

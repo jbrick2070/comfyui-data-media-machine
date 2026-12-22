@@ -99,6 +99,9 @@ Each requirement is tagged with what 4.0 does with it:
 | Pinned provisioning, ungated sources only | done; Kokoro fetch verified | `scripts/dmm_provision.py`, `dmm/model_pins.py`, `dmm/_video/weights.py` |
 | Registry checklist as tests | done | `tests/test_hygiene.py`, `tests/test_sprint6_release.py` |
 
+Added after Sprint 6: globe opener and flyover (`dmm/globe.py`), real-place
+drawn scenes (`dmm/place_scene.py`), map and elevation tiles (`dmm/maptiles.py`).
+
 Left out by design: MiniMax H3 (license needs written permission), MusicGen
 (CC BY-NC weights), Z-Image Turbo stills (drawn scenes use Pillow for now).
 
