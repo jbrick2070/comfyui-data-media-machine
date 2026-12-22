@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -41,12 +42,12 @@ class VramSampler(threading.Thread):
         super().__init__(daemon=True)
         self.exe = shutil.which("nvidia-smi")
         self.peak_mib = None
-        self._stop = threading.Event()
+        self._halt = threading.Event()
 
     def run(self):
         if not self.exe:
             return
-        while not self._stop.is_set():
+        while not self._halt.is_set():
             try:
                 out = subprocess.run([self.exe, "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
                                      capture_output=True, text=True, timeout=5, check=False).stdout
@@ -54,10 +55,10 @@ class VramSampler(threading.Thread):
                 self.peak_mib = used if self.peak_mib is None else max(self.peak_mib, used)
             except Exception:  # noqa: BLE001,S110 - sampling is best effort
                 pass
-            self._stop.wait(1.0)
+            self._halt.wait(1.0)
 
     def stop(self) -> None:
-        self._stop.set()
+        self._halt.set()
 
 
 def _call(port: int, path: str, body: dict | None = None) -> dict:
@@ -146,7 +147,12 @@ def main(argv=None) -> int:
             sampler = VramSampler()
             sampler.start()
             started = time.time()
-            res = run_one(args.port, api_prompt(args.tier, place, seed=rnd), args.timeout)
+            try:
+                res = run_one(args.port, api_prompt(args.tier, place, seed=rnd), args.timeout)
+            except urllib.error.HTTPError as exc:     # ComfyUI refused the graph and says why
+                res = {"ok": False, "error": "HTTP %d: %s" % (exc.code, exc.read(600).decode("utf-8", "replace"))}
+            except OSError as exc:                    # ComfyUI closed or restarted: keep the other results
+                res = {"ok": False, "error": "no answer from ComfyUI (%s)" % type(exc).__name__}
             sampler.stop()
             res.update({"round": rnd, "kind": kind, "place": place, "tier": args.tier,
                         "seconds": round(time.time() - started, 1), "card_peak_mib": sampler.peak_mib,
@@ -157,8 +163,8 @@ def main(argv=None) -> int:
             print("%-2d %-10s %-14s %-5s %7.1fs card %s MiB torch peak %.2f GiB %s" % (
                 rnd, kind, place, "ok" if res.get("ok") and not res["problems"] else "FAIL",
                 res["seconds"], res["card_peak_mib"], peak,
-                "; ".join(res["problems"]) or res.get("error", "")))
-    args.out.write_text(json.dumps(results, indent=1), encoding="utf-8")
+                "; ".join(res["problems"]) or res.get("error", "")), flush=True)
+            args.out.write_text(json.dumps(results, indent=1), encoding="utf-8")
     failed = [r for r in results if not r.get("ok") or r["problems"]]
     print("%d of %d runs passed; details in %s" % (len(results) - len(failed), len(results), args.out))
     return 1 if failed else 0

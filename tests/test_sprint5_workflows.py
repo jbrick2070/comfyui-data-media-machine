@@ -184,3 +184,35 @@ def test_whole_graph(place, replay, state_dir, monkeypatch):
     run_id = done["3"][1]["run_id"]
     stages = [s["stage"] for s in stagelog.read(run_id)]
     assert stages == ["script", "render_16gb", "voice", "assemble"]
+
+
+def _soak():
+    path = Path(__file__).resolve().parents[1] / "scripts" / "dmm_soak.py"
+    spec = importlib.util.spec_from_file_location("dmm_soak_for_test", path)
+    soak = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(soak)
+    return soak
+
+
+def test_soak_vram_sampler_can_be_stopped_and_joined():
+    """Its stop flag was once named _stop, which hides a method join() calls before Python 3.13."""
+    sampler = _soak().VramSampler()
+    assert "_stop" not in vars(sampler)
+    sampler.exe = None
+    sampler.start()
+    sampler.stop()
+    sampler.join(timeout=5)
+    assert not sampler.is_alive()
+
+
+def test_soak_keeps_its_results_when_comfyui_goes_away(tmp_path, capsys):
+    import socket
+
+    with socket.socket() as s:            # a port nobody listens on
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    out = tmp_path / "r.json"
+    assert _soak().main(["--comfy-root", str(tmp_path), "--port", str(port), "--out", str(out)]) == 1
+    rows = json.loads(out.read_text(encoding="utf-8"))
+    assert [r["kind"] for r in rows] == ["camera", "no_camera", "at_sea"]
+    assert all("no answer from ComfyUI" in r["error"] for r in rows)
