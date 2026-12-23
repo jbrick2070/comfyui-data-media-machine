@@ -1,0 +1,9 @@
+{
+ "fetched_at": 1797665954.7646995,
+ "headers": {
+  "Content-Type": "application/json; charset=utf-8"
+ },
+ "origin": "recorded, trimmed to entries near the test place",
+ "status": 200,
+ "url": "https://api.tfl.gov.uk/Place/Type/JamCam"
+}

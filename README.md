@@ -1,210 +1,221 @@
-# ComfyUI Data-Driven Media Machine v3.6
-## Community Edition Guide
+![Data Media Machine](assets/dmm_banner.jpg)
 
-**Real-time LA data (weather, air quality, earthquakes, transit, energy grid) → AI-generated video, narration, procedural visualization, audio.**
+# Data Media Machine
 
-All data feeds are **LIVE, FREE, and require ZERO API keys**. Drop this into `custom_nodes/` and queue.
+**Type any place on Earth, press Run, and get a narrated video report about it.**
 
----
+![Five moments from finished reports](assets/dmm_preview.gif)
 
-## Download
+A globe turns and zooms down to the place. Then you see its last day: road camera
+pictures played as a time-lapse where a public camera keeps them, satellite pictures
+from above, and the real streets and buildings drawn hour by hour with the real sun
+and weather. A voice reads the weather, air, sea, quakes, alerts, hazards and
+flights overhead. Reports run for about a minute.
 
-[![Download DMM v3.6](https://img.shields.io/badge/Download-DMM_v3.6_Full_Package-blue?style=for-the-badge)](https://github.com/jbrick2070/comfyui-data-media-machine/releases/download/v3.6/DMM_v3.6_full_package.zip)
+* **Anywhere.** A city, a village, `lat, lon` in the middle of the ocean, or turn on
+  `random_place` and be surprised.
+* **Free.** Public data feeds only. No account, no API key, nothing to pay.
+* **Light.** The default uses no AI video and needs no graphics card. The only model
+  it needs is a 340 MB voice.
+* **Honest.** Every shot says on screen what it is: real, drawn, or generated.
+* **Yours.** MIT license. Take it, change it, build on it.
 
-**[Click here to download the full package (v3.6)](https://github.com/jbrick2070/comfyui-data-media-machine/releases/download/v3.6/DMM_v3.6_full_package.zip)** — includes both workflow files + community guide.
+## Quick start
 
----
+1. Install **Data Media Machine** in ComfyUI Manager and restart ComfyUI. (Or clone
+   this repo into `custom_nodes/` and run `pip install -r requirements.txt` with
+   ComfyUI's Python.)
+2. Fetch the voice once, from the ComfyUI folder, with ComfyUI's Python:
 
-## What's New in v3.6
+   ```
+   python custom_nodes/comfyui-data-media-machine/get_models.py
+   ```
 
-### 3-Tier Video Upscaler
-VideoConcat now uses a 3-tier upscale strategy with automatic fallback. Default target: 1080p. Quality levels: LOW, MEDIUM, HIGH, ULTRA.
+   If you skip this, DMM Voice stops and puts the exact command for your computer in
+   ComfyUI's log.
+3. Open `DMM_report_16gb` from ComfyUI's workflow templates, type a place in
+   DMM Locate, and press Run. The video lands in ComfyUI's output folder.
 
-1. **nvvfx RTX VSR** (primary) — Hardware-accelerated Tensor Core upscaling via NVIDIA Video Effects SDK. Fastest option on RTX GPUs, batch processing, no large model downloads. Requires [Nvidia_RTX_Nodes_ComfyUI](https://github.com/NVIDIAGameWorks/Nvidia_RTX_Nodes_ComfyUI).
-2. **Real-ESRGAN** (fallback) — Frame-by-frame neural upscaling. Auto-downloads ~64 MB model weights on first run. Slower but available without RTX SDK. Install: `pip install realesrgan`
-3. **Bicubic** (last resort) — Torch-native, always available, no extra dependencies. Lower quality but guaranteed to work.
+## What has been tested
 
-### AI Narration Refiner (Phi-3-mini)
-New `DMM_NarrationRefiner` node sits between the NarrationDistiller and Kokoro TTS. It uses Microsoft Phi-3-mini-4k-instruct to rewrite template narration into natural broadcast-quality prose. All data facts are preserved exactly — only phrasing and cadence are improved. VRAM is automatically freed after each refinement. Five broadcast styles: late night radio, morning news, calm documentary, weather channel, noir dispatch.
+4.0 is a full rebuild and new to other people's computers. So far:
 
-**First run downloads ~4 GB** (the Phi-3-mini model). Subsequent runs load from cache.
+* Windows 11 with an RTX 5080 Laptop (16 GB): full reports in the default mode, and
+  AI video with LTX-2.5.
+* Windows 11, a clean ComfyUI with its own Python, set to use no graphics card: the
+  package installed, and two full reports took 65 and 70 seconds each.
+* Windows 11 with an RTX 4060 Laptop (8 GB): AI video on the `8gb_lite` tier.
+* Linux: the offline tests only, on every push, with Python 3.11 to 3.13.
+* Not tested yet: macOS, AMD cards, and the `24gb` tier.
 
-### Breaking Changes from v3.5
-- `DMM_VideoConcat` removed `upscale_precision` (fp8/fp16) and `upscale_batch_size` parameters
-- `DMM_VideoConcat` added `upscale_quality` (LOW/MEDIUM/HIGH/ULTRA)
-- `DMM_VideoConcat` default resolution changed from 2160 to 1080
-- `DMM_VideoConcat` upscaler now uses 3-tier fallback (nvvfx → Real-ESRGAN → bicubic)
-- Saved v3.4/v3.5 workflows will show red widgets on VideoConcat — use the included v3.6 workflows
+## Nodes
 
----
+| Node | What it does |
+|---|---|
+| DMM Locate | Finds the place in a bundled offline table (GeoNames), or asks Open-Meteo's geocoder. Accepts `City`, `City, Country` or `lat, lon`. Turn on `random_place` for a surprise: any point on Earth, then the closest town. The node shows both; keep the same `seed` to go back. |
+| DMM Gather | Fetches every data lane at once with a hard deadline. A lane that fails is marked unavailable and left out of the script; the run never stops for it. |
+| DMM Scene Source | Picks shots: live cameras first (frames checked for dark, placeholder, stale and frozen), a NASA GIBS satellite wide shot, and otherwise a drawing of the real streets and buildings there, running through the last 24 hours of real sun and weather. |
+| DMM Script | Turns the data into short spoken facts in local units. The optional Qwen3.5-4B rewrite is kept only if every number survives it unchanged. |
+| DMM Voice (Kokoro) | Reads the script with one of 28 English Kokoro voices (ONNX, CPU or GPU). |
+| DMM Render | Turns each shot into a silent clip. Tiers: `16gb`, `24gb`, `8gb_lite`. `video_model` picks what moves the camera pictures; the default uses no AI (see "Video models"). |
+| DMM Assemble Report | Adds the globe opener, and a flyover of the real buildings when the narration outlasts the shots; burns in labels, place, time and credits; adds a quiet music bed made from the weather (or your own audio); muxes to one MP4 with audio and video lengths checked. |
 
-## Node Overview (29 nodes)
+Ready-made graphs for each tier are in `example_workflows/` (they also appear
+in ComfyUI's workflow templates browser).
 
-### Data Collection (Live, No API Keys)
-| Node | Source | Data |
-|------|--------|------|
-| DMM_WeatherFetch | Open-Meteo / NWS | Temperature, humidity, wind, conditions |
-| DMM_AirQualityFetch | Open-Meteo | US AQI, PM2.5, UV index |
-| DMM_EarthquakeFetch | USGS | Recent quakes within radius, magnitude |
-| DMM_MetroFetch | LA Metro API | Real-time bus positions, speed, congestion |
-| DMM_AlertsFetch | NWS + CAL FIRE | Active weather and fire alerts |
-| DMM_EnergyGrid | CAISO | California grid demand and renewables |
+## Honest pictures
 
-### Webcam Pipeline
-| Node | Purpose |
-|------|---------|
-| DMM_CameraRegistry | Loads camera database (Caltrans, YouTube, custom) |
-| DMM_CameraRouter | Selects cameras per data lane (random/round-robin/fixed) with scenic swap |
-| DMM_WebcamFetch | Fetches live JPEG frames with fallback chain, placeholder detection, dark-camera caching |
-| DMM_FramePrep | Crops, resizes, and normalizes frames for video model input |
+Each shot says what it is, on screen, and these labels cannot be switched off:
 
-### Narration & Audio
-| Node | Purpose |
-|------|---------|
-| DMM_NarrationDistiller | Compresses 5 data lanes into ~60-word broadcast narration |
-| DMM_NarrationRefiner | **NEW v3.6** — Phi-3-mini rewrites narration for broadcast quality |
-| DMM_AudioEnhance | Spatializes TTS audio to 48kHz stereo |
-| DMM_BackgroundMusic | MIDI synth background score |
-| DMM_AudioMux | Mixes narration + music with ducking |
+* Camera shots read "Real camera pictures, time-lapse" when they show the camera's
+  own older pictures, or "Live camera still on a drawn map" when it keeps none,
+  then the camera, its operator and the time. With an AI video model they read
+  "Live camera still, motion generated": the picture is real, its movement is not.
+  A camera shot that is only zoomed reads "Live camera still, slow zoom".
+* Satellite shots read "Satellite view, NASA GIBS", then the satellite and the
+  span. The city lights in the 10-minute pictures are a fixed map, and the label
+  says so.
+* Drawn shots read "24 hours drawn from map, sun and weather data, not a live
+  view". Without the hourly weather they are a single moment and read
+  "No live view nearby, scene drawn from data". Building
+  outlines, roads, water and hills are mapped; a building whose height is not
+  on record is drawn low with dashed edges.
+* In a time-lapse the clock and weather on screen are those of the picture shown.
+* The opener and flyover read "Animated map drawn from open data, not a live view".
 
-### Video Generation & Output
-| Node | Purpose |
-|------|---------|
-| DMM_DataToPrompt | Converts live data to text-to-video prompts |
-| DMM_CinematicVideoPrompt / V2 | Camera-aware cinematic prompt generation |
-| DMM_BatchVideoGenerator | Multi-clip LTX-Video generation pipeline |
-| DMM_ProceduralClip | Procedural motion graphics (data overlays) |
-| DMM_VideoConcat | Stitches clips + crossfade + **3-tier upscaling** (nvvfx → Real-ESRGAN → bicubic) |
+Assembly refuses to write a report if any non-camera shot lacks its label.
 
----
+## Optional models
 
-## New to ComfyUI? Start Here
+The default needs only the voice from the quick start. Two more are there if you
+want them. The nodes never download anything; you run a script once.
 
-ComfyUI is a free, node-based interface for running AI image and video models locally on your GPU.
+**Smoother wording.** Qwen3.5-4B (about 9.3 GB) rewrites the script. It is kept only
+if every number survives unchanged. Without it the script comes from a template.
 
-> **Already have ComfyUI installed?** Skip to Step 2 below.
-
-### Step 1 — Install ComfyUI
-
-Use the official desktop installer — it handles Python, Git, dependencies, and the interface automatically:
-
-**https://www.comfy.org/download**
-
-Advanced users can also install manually from https://github.com/comfyanonymous/ComfyUI
-
-> The installer will prompt you to install Git if you don't have it yet — just follow the prompts.
-
-### Step 2 — Install Required Models
-
-> **Grab a coffee — these are big downloads.** The main model is ~9.5 GB. Plan for 15–20 min on fast internet, or 1–2 hours on slower connections.
-
-| Model | Download | Size | Est. Time (100Mbps) | Save To |
-|-------|----------|------|---------------------|---------|
-| **LTX-Video v0.9.5** (required) | [HuggingFace](https://huggingface.co/Lightricks/LTX-Video/resolve/main/ltx-video-2b-v0.9.5.safetensors) | ~9.5 GB | ~15-20 min | `ComfyUI/models/checkpoints/` |
-| **LTX-Video 13B** (optional, higher quality) | [HuggingFace](https://huggingface.co/Lightricks/LTX-Video/resolve/main/ltxv-13b-0.9.7-distilled.safetensors) | ~26 GB | ~45-60 min | `ComfyUI/models/checkpoints/` |
-| **Kokoro TTS voice model** | Auto via ComfyUI Manager | ~500 MB | 2-5 min | auto |
-| **Phi-3-mini** (for NarrationRefiner) | Auto on first run | ~4 GB | 5-10 min | HuggingFace cache |
-
-> Slower connections (25 Mbps or under)? Expect 1–3 hours for the main model. Start the download before bed — it'll be ready in the morning.
-
-### Step 3 — Install Required Custom Nodes
-
-| Custom Node | Purpose | Install |
-|-------------|---------|---------|
-| **ComfyUI-LTXVideo** | LTX-Video model support | ComfyUI Manager or `git clone` |
-| **comfyui-kokorotts** | Kokoro TTS voice synthesis | ComfyUI Manager or `git clone` |
-| **Nvidia_RTX_Nodes_ComfyUI** | RTX Video Super Resolution upscaler | `git clone https://github.com/NVIDIAGameWorks/Nvidia_RTX_Nodes_ComfyUI` into `custom_nodes/` |
-| **ComfyUI-Manager** | One-click node installer | [Instructions](https://github.com/ltdrdata/ComfyUI-Manager) |
-
-### Step 4 — Load the DMM Workflow
-
-1. **[Download the full package](https://github.com/jbrick2070/comfyui-data-media-machine/releases/download/v3.6/DMM_v3.6_full_package.zip)** and unzip it
-2. Copy the `media_machine` folder into `ComfyUI/custom_nodes/`
-3. Open ComfyUI at `http://127.0.0.1:8000`
-4. Click **Load** and select `LA_DATA_REPORT_v3.6.json`
-   - Use `LA_DATA_REPORT_v3.6_LITE.json` if you have limited VRAM
-5. If any nodes appear red, open **Manager → Install Missing Custom Nodes → Restart**
-6. Hit **Queue** — the workflow fetches live LA data and begins generating
-
-**Which version?**
-
-| Version | GPU | VRAM | Upscale | Sigma Steps |
-|---------|-----|------|---------|-------------|
-| `LA_DATA_REPORT_v3.6.json` | RTX 5080 / 4090 | 16GB+ | RTX VSR ULTRA | 9 (full) |
-| `LA_DATA_REPORT_v3.6_LITE.json` | RTX 4070 / 3060 | 8-16GB | Disabled | 5 (fast) |
-
-> **How do I check my VRAM?** On Windows: **Task Manager** (Ctrl+Shift+Esc) → **Performance** tab → **GPU** → look for "Dedicated GPU memory." On Linux: run `nvidia-smi` in a terminal.
-
-### Troubleshooting
-
-<details>
-<summary><strong>"NotImplementedError: Got 4D input, but linear mode needs 3D"</strong></summary>
-
-**Cause**: Audio tensor shape mismatch in crossfade resampling.
-**Fix**: Ensure `dmm_video_concat.py` has ndim checking in `_crossfade_audio`.
-```python
-if wf.ndim == 2:
-    wf_3d = wf.unsqueeze(0)
-elif wf.ndim == 3:
-    wf_3d = wf
-resampled = F.interpolate(wf_3d.float(), size=new_len, mode="linear", align_corners=False)
 ```
-</details>
+python custom_nodes/comfyui-data-media-machine/get_models.py --qwen
+```
 
-<details>
-<summary><strong>NarrationRefiner shows "UNKNOWN" in workflow</strong></summary>
+**AI video.** LTX models can animate the camera pictures. The script for these is in
+the GitHub copy of this repo, not in the Manager install:
 
-**Cause**: The `media_machine` custom node folder hasn't been updated to v3.6.
-**Fix**: Replace your `custom_nodes/media_machine/` folder with the v3.6 version and restart ComfyUI. You should see `[DMM] Data Media Machine v3.6: loaded 29/29 nodes` in the console.
-</details>
+```
+python scripts/dmm_provision.py --comfy-root C:\ComfyUI --tier 16gb
+```
 
-<details>
-<summary><strong>Upscaler falls back to bicubic / lower quality</strong></summary>
+Pick `--tier 16gb`, `--tier 24gb` or `--tier 8gb_lite`. Add `--no-llm` to skip Qwen,
+and `--verify-only` to check what is on disk. Models you already have in `models/`, or
+in a folder listed in `extra_model_paths.yaml`, are not fetched again. If ComfyUI is
+started with `--extra-model-paths-config FILE` (ComfyUI Desktop does this), pass the
+same option here.
 
-**Cause**: Neither nvvfx nor Real-ESRGAN is installed.
-**Fix (best quality)**: Install [Nvidia_RTX_Nodes_ComfyUI](https://github.com/NVIDIAGameWorks/Nvidia_RTX_Nodes_ComfyUI) into `custom_nodes/` for RTX VSR (requires RTX 20-series or newer).
-**Fix (fallback)**: `pip install realesrgan` for Real-ESRGAN (works on any CUDA GPU, auto-downloads ~64 MB model).
-The upscaler tries nvvfx first, then Real-ESRGAN, then bicubic. Check the console log to see which strategy was used.
-</details>
+Both scripts take files from public Hugging Face repos, no token needed, at a fixed
+revision, and check each one against its SHA-256. The voice and Qwen go into the
+Hugging Face cache, so run them as the same user and with the same `HF_HOME` as
+ComfyUI. Video weights go into ComfyUI's `models/` folders.
 
----
+| Tier | Video model | Download | Notes |
+|---|---|---|---|
+| 16gb | LTX-2.5 Distilled, mix4x8 quant, 1664x960 | about 27 GB | RTX 4080/5080 class |
+| 24gb | LTX-2.5 Distilled, int8, 1664x960 | about 35 GB | RTX 4090/5090 class |
+| 8gb_lite | LTX-Video 0.9.8 2B distilled, 768x448 | about 16 GB | Qwen is off in the example graph; when on, ComfyUI shares it between the card and system RAM |
 
-## Setting Up Your Own Machine
+## Video models
 
-If you want to set up your own machine to run this, you will need to configure OBS Studio to handle the outputs dynamically.
+`video_model` on DMM Render picks what moves the camera pictures. Satellite and
+drawn shots never use a model.
 
-### Prerequisites
+| Choice | What it does | Files |
+|---|---|---|
+| `fast (no AI)` | The default. The camera's own older pictures as a time-lapse (Finland, California, Singapore), or its live still over the drawn town. 1664x960 on every tier | none |
+| `auto` | LTX-2.5 on `16gb` and `24gb`, LTX-Video 2B on `8gb_lite` | the tier's own |
+| `LTX-2.5` | Best picture, 1664x960; needs `16gb` or `24gb` | the tier's own |
+| `LTX-Video 2B` | Smaller, 768x448; works on every tier | `--tier 8gb_lite` |
 
-- [OBS Studio](https://obsproject.com/download)
-- [Python 3.11.9](https://www.python.org/downloads/release/python-3119/) (3.11.x confirmed to work)
-- [Media Playlist Source (OBS Plugin)](https://obsproject.com/forum/resources/media-playlist-source.1765/)
-- [Directory Sorter for OBS](https://github.com/CodeYan01/directory_sorter_for_obs)
+## Data sources and credits
 
-### Installation & Setup
+The report's last shot carries the credits for the sources it used. Please
+keep them if you publish a report.
 
-1. **Install OBS and Python**: Ensure both are installed on your system.
-2. **Install the Plugin**: Install the `media-playlist-source` plugin into your OBS directory.
-3. **Load the Script**: In OBS, go to **Tools > Scripts**, select the Python settings tab, and point it to your Python 3.11 install path. Then, load the `directory_sorter_for_obs` Python script.
-4. **Configure Directories**: Point the OBS directory sorter script to your designated output folder.
-5. **Add the Media Source**: Add the Media Playlist Source to your OBS scene. Point it to your output folder, and you will see it automatically pulsing and updating your output as new media is generated!
+| Lane | Source | Terms |
+|---|---|---|
+| Place names | GeoNames cities15000 (bundled) | CC BY 4.0 |
+| Weather, air, sea | Open-Meteo (CAMS for air quality) | CC BY 4.0 |
+| Weather fallback | aviationweather.gov METAR | US government, public |
+| Earthquakes | USGS | US government, public |
+| Alerts (US) | National Weather Service | US government, public |
+| Hazards | GDACS | free use with credit |
+| Flights | adsb.fi, then airplanes.live, then The OpenSky Network | **non-commercial** use |
+| Cameras | Caltrans; City of Austin (public domain); Icelandic Road and Coastal Administration (CC BY 4.0); Fintraffic / digitraffic.fi (CC BY 4.0); LTA via data.gov.sg (Singapore Open Data Licence); Powered by TfL Open Data | as listed |
+| Globe outlines | Natural Earth (bundled) | public domain |
+| Streets, buildings, water | OpenStreetMap contributors, OpenMapTiles, via OpenFreeMap | ODbL, credit required |
+| Elevation | Mapzen terrain tiles (AWS Open Data) | credit given |
+| On-screen font | Noto Sans (bundled) | SIL Open Font License 1.1 |
+| Satellite | NASA GIBS / Worldview; GeoColor by CIRA / NOAA | public, credit requested |
 
-### Pro-Tip for Hardware Acceleration
+The flight feeds allow non-commercial use only. If you use DMM commercially,
+turn `include_flights` off in DMM Gather or arrange access with those services.
 
-If you are on a system where your main GPU is busy doing heavy batch rendering for updates, set OBS to use your **Integrated GPU (iGPU)** for encoding. Select **QSV AV1** (or another integrated encoder). This ensures your OBS stream won't lag while your main GPU is maxed out!
+Models: LTX-2.5 and LTX-Video (Lightricks LTX license), Kokoro-82M
+(Apache-2.0), Qwen3.5-4B (Apache-2.0), T5-XXL (Apache-2.0). Check the LTX
+license terms before commercial use.
 
----
+## Safety
 
-## Version History
+* No node takes a URL or a folder path. Each feed may reach only its own HTTPS
+  hosts, with at most 3 redirects, no private or link-local addresses, and a
+  size cap.
+* Working files live in ComfyUI's user folder (`user/__data_media_machine`),
+  not in output/. A finished report and its manifest are the only things written
+  to output/, and they hold no absolute paths or user names.
+* DMM starts only ffmpeg and copies of ComfyUI's own Python that draw pictures
+  (`dmm/draw_worker.py`), always with an argument list and no shell.
+* The Registry scanner model (`scripts/dmm_registry_scan_oracle.py`) reports 0
+  findings on the shipped files, and CI checks it on every push.
 
-| Version | Key Changes |
-|---------|-------------|
-| **v3.6** | RTX VSR upscaler, Phi-3 NarrationRefiner, energy grid, removed legacy workflows |
-| v3.5 | SeedVR2 upscaler, CAISO energy grid, domain throttling, dark-camera cache |
-| v3.4 | Crossfade transitions, procedural clips, MIDI background music, batch auto prompts |
-| v3.3 | Audio enhance (spatial 48kHz), improved audio muxing |
-| v3.2 | Narration distiller, Kokoro TTS integration, audio mux |
-| v3.0 | Webcam pipeline (camera registry, router, frame prep), cinematic prompt v2 |
+## Checking a GPU
 
----
+With ComfyUI running and the models fetched (add `--video-model auto` to check AI video):
 
-*Built by Jeffrey A. Brick — Los Angeles, 2025–2026*
+```
+python scripts/dmm_soak.py --comfy-root C:\ComfyUI --tier 16gb --rounds 3
+```
+
+It runs a camera city (Helsinki), a place with no camera feed (Nairobi) and
+open sea (0, -140), logs time and peak VRAM per stage, and checks each finished
+report. Per-stage logs are also in `user/__data_media_machine/runs/<run>/stages.json`.
+
+## How to help
+
+Take the code and run with it. If you would like to give something back, these would
+help most:
+
+* **Try your town** and open an issue with what looked wrong. The report's `.json`
+  file, next to the video, says which sources it used.
+* **Add cameras.** `dmm/providers/cameras.py` holds the camera feeds. A public feed
+  with clear reuse terms and no key is what is needed; most of the world has none yet.
+* **Test a computer from the "Not tested yet" list** and tell us how it went.
+* **Better drawing.** Trees, bridges and night lights in the drawn towns are simple.
+
+Small pull requests are welcome. Please run the tests first.
+
+## Development
+
+
+```
+python -m pip install pytest ruff pathspec -r requirements.txt
+ruff check .
+python scripts/dmm_registry_scan_oracle.py
+python scripts/dmm_workflows.py --check
+python -m pytest
+```
+
+Tests run offline from recorded responses (`tests/fixtures/`); refresh them
+with `python scripts/dmm_probe.py --record`. `REQUIREMENTS.md` records what
+v3.7 did and what 4.0 keeps, reworks or drops. `legacy_v37/` holds the old v3.7
+source for reference; it is not loaded and not in the Manager install.
+
+Pictures at the top: finished DMM reports. Camera pictures by Fintraffic /
+digitraffic.fi (CC BY 4.0), satellite pictures by NASA GIBS / Worldview and CIRA / NOAA,
+maps from OpenStreetMap contributors, OpenMapTiles and OpenFreeMap.

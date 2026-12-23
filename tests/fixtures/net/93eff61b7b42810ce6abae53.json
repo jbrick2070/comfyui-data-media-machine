@@ -1,0 +1,9 @@
+{
+ "fetched_at": 1797665547.1822708,
+ "headers": {
+  "Content-Type": "application/json; charset=utf-8"
+ },
+ "origin": "recorded",
+ "status": 200,
+ "url": "https://aviationweather.gov/api/data/metar?bbox=0.2897,102.8501,2.2897,104.8501&format=json"
+}

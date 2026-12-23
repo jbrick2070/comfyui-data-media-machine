@@ -1,0 +1,10 @@
+{
+ "fetched_at": 1797920710.110522,
+ "headers": {
+  "Content-Type": "application/json;charset=utf-8",
+  "Last-Modified": "Fri, 18 Dec 2026 07:55:46 GMT"
+ },
+ "origin": "recorded",
+ "status": 200,
+ "url": "https://data.austintexas.gov/resource/b4k4-adkb.json?$limit=5000&$select=camera_id,location_name,camera_status,screenshot_address,location"
+}

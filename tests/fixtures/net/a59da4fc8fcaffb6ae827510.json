@@ -1,0 +1,7 @@
+{
+ "fetched_at": 1797665581.9958,
+ "headers": {},
+ "origin": "schema",
+ "status": 200,
+ "url": "https://marine-api.open-meteo.com/v1/marine?latitude=-33.8678&longitude=151.2073&current=wave_height,wave_direction,wave_period,sea_surface_temperature&timezone=GMT&timeformat=unixtime"
+}

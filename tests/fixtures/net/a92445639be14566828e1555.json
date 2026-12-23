@@ -1,0 +1,9 @@
+{
+ "fetched_at": 1797665557.841406,
+ "headers": {
+  "Content-Type": "application/json; charset=utf-8"
+ },
+ "origin": "recorded",
+ "status": 200,
+ "url": "https://www.gdacs.org/gdacsapi/api/events/geteventlist/EVENTS4APP"
+}

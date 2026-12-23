@@ -1,0 +1,9 @@
+{
+ "fetched_at": 1797665953.9320257,
+ "headers": {
+  "Content-Type": "image/jpeg"
+ },
+ "origin": "recorded",
+ "status": 200,
+ "url": "https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0&LAYERS=VIIRS_NOAA21_CorrectedReflectance_TrueColor&STYLES=&FORMAT=image/jpeg&CRS=EPSG:4326&BBOX=59.8587,23.8487,60.4803,26.0221&WIDTH=1280&HEIGHT=736&TIME=2026-12-18"
+}

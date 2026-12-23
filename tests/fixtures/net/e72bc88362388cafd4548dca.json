@@ -1,0 +1,9 @@
+{
+ "fetched_at": 1797665500.6841016,
+ "headers": {
+  "Content-Type": "application/geo+json"
+ },
+ "origin": "recorded",
+ "status": 200,
+ "url": "https://api.weather.gov/alerts/active?point=34.0522,-118.2437"
+}

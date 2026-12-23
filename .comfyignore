@@ -1,0 +1,21 @@
+# Excluded from the Comfy Registry bundle. Same syntax as .gitignore; this
+# applies on top of git tracking.
+
+# Dev and CI only
+tests/
+scripts/
+.github/
+.claude/
+planning/
+
+# v3.7 reference code, kept only while it is ported to 4.0
+legacy_v37/
+
+# Old v3.7 workflow folder name; 4.0 ships example_workflows/ (JSON only, no paths)
+workflows/
+
+# Pictures for the README and the Registry page
+assets/
+
+# Plan and requirement notes
+REQUIREMENTS.md

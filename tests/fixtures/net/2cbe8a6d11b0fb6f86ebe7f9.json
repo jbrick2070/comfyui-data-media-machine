@@ -1,0 +1,9 @@
+{
+ "fetched_at": 1797665534.5081267,
+ "headers": {
+  "Content-Type": "application/json; charset=utf-8"
+ },
+ "origin": "recorded",
+ "status": 200,
+ "url": "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=0&longitude=-160&current=us_aqi,european_aqi,pm2_5,pm10,uv_index,ozone&timezone=GMT&timeformat=unixtime"
+}

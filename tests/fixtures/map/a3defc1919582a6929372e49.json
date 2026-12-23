@@ -1,0 +1,10 @@
+{
+ "fetched_at": 1797918737.3474872,
+ "headers": {
+  "Content-Type": "application/vnd.mapbox-vector-tile",
+  "last-modified": "Sun, 20 Dec 2026 14:13:44 GMT"
+ },
+ "origin": "recorded",
+ "status": 200,
+ "url": "https://tiles.openfreemap.org/planet/20261220_080001_pt/14/8055/7417.pbf"
+}

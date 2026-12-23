@@ -15,7 +15,7 @@ DMM_v2.5_Technical_Peer_Review.docx
 
 # Junk / temp files
 zimTWUGz
-{.txt
+[{].txt
 
 # Python cache
 __pycache__/
@@ -27,3 +27,7 @@ __pycache__/
 Thumbs.db
 
 config.json
+.dmm_state/
+
+# Claude Code local state and agent worktrees
+.claude/

@@ -1,0 +1,73 @@
+[project]
+name = "comfyui-data-media-machine"
+version = "4.0.0"
+description = "Type any place on Earth, or let it pick one at random, and press Run: a minute or two later you have a narrated video report. A globe turns and zooms down to the streets, real satellite and road camera pictures play as time-lapses, and the town is drawn through its last 24 hours of sun and weather. Free public data, no account, no API key. The default needs no graphics card and one 340 MB voice download."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+# MUST be a STATIC list, kept in step with requirements.txt by hand (a test
+# checks). The Comfy Registry reads this literal field and does not evaluate
+# dynamic dependencies. Torch is deliberately absent: ComfyUI manages its own.
+# Each sprint adds only what its shipped code imports.
+dependencies = [
+    "numpy>=1.24",
+    "pillow>=10.1",
+    # Brings its own ffmpeg; one already on the computer is used first.
+    "imageio-ffmpeg>=0.5",
+    # Local times: Windows and slim containers have no time zone data of their own.
+    "tzdata>=2024.1",
+    # Kokoro voices through ONNX Runtime (no torch path in DMM). kokoro-onnx
+    # 0.6.x declares Requires-Python <3.14, so the marker keeps installs whole.
+    "kokoro-onnx>=0.6.1; python_version < '3.14'",
+    # Optional narration rewrite (Qwen3.5-4B); same range Old-Time Radio ships.
+    "transformers>=5.10.4,<6.0",
+]
+authors = [{ name = "Jeffrey A. Brick" }]
+keywords = ["comfyui", "comfyui-nodes", "comfyui-custom-node", "weather", "webcam", "satellite", "maps", "timelapse", "data-visualization", "video-generation", "text-to-speech", "local-ai"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Video",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+]
+
+[project.urls]
+Homepage = "https://github.com/jbrick2070/comfyui-data-media-machine"
+Repository = "https://github.com/jbrick2070/comfyui-data-media-machine"
+Documentation = "https://github.com/jbrick2070/comfyui-data-media-machine#readme"
+Issues = "https://github.com/jbrick2070/comfyui-data-media-machine/issues"
+
+[tool.comfy]
+PublisherId = "fluxus"
+DisplayName = "Data Media Machine"
+Icon = "https://cdn.jsdelivr.net/gh/jbrick2070/comfyui-data-media-machine@main/assets/dmm_icon_400.png"
+Banner = "https://cdn.jsdelivr.net/gh/jbrick2070/comfyui-data-media-machine@main/assets/dmm_banner.jpg"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --import-mode=importlib"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+extend-exclude = ["legacy_v37", ".claude"]
+
+[tool.ruff.lint]
+# E/F: correctness. S: flake8-bandit security rules, which is what
+# `comfy node validate` and the registry scanner care about.
+select = ["E", "F", "S"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Dev-only, never shipped (.comfyignore): tests assert and the oracle runs git.
+"tests/**" = ["S101", "S603", "S607"]
+"scripts/**" = ["S603", "S607"]
+# Copied verbatim from Old-Time Radio; kept identical so they can be re-synced.
+# S110: deliberate best-effort cleanup. S324: sha1 only names temp files.
+"dmm/_shared/**" = ["S110", "S324", "F401"]
+"dmm/_video/**" = ["S110", "S324", "F401"]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
