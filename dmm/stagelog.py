@@ -66,23 +66,37 @@ def stage(name: str, run_id: str = ""):
     """Time a stage and record its VRAM peak; never raises from the logging."""
     run_id = run_id or current_run()
     cuda = _cuda()
+    probe = None
     if cuda is not None:
         with contextlib.suppress(Exception):
             cuda.reset_peak_memory_stats()
+        try:
+            from ._video.motion_common import VramPeakProbe
+
+            probe = VramPeakProbe(interval_s=0.5).start()
+        except Exception:  # noqa: BLE001 - telemetry only
+            probe = None
     started = time.perf_counter()
     ok = False
     try:
         yield
         ok = True
     finally:
+        card_peak_mb = None
+        if probe is not None:
+            with contextlib.suppress(Exception):
+                card_peak_mb = probe.stop()
         entry = {"stage": name, "seconds": round(time.perf_counter() - started, 3),
-                 "ok": ok, "peak_vram_gib": None, "after_vram_gib": None}
+                 "ok": ok, "peak_vram_gib": None, "after_vram_gib": None,
+                 "card_peak_vram_gib": (round(float(card_peak_mb) / 1024.0, 3)
+                                        if card_peak_mb is not None else None)}
         if cuda is not None:
             with contextlib.suppress(Exception):
                 entry["peak_vram_gib"] = _gib(cuda.max_memory_allocated())
                 entry["after_vram_gib"] = _gib(cuda.memory_allocated())
-        _LOG.info("[DMM stage] %s %s in %.1f s, peak VRAM %s GiB", name,
-                  "done" if ok else "failed", entry["seconds"], entry["peak_vram_gib"])
+        _LOG.info("[DMM stage] %s %s in %.1f s, torch peak %s GiB, card peak %s GiB", name,
+                  "done" if ok else "failed", entry["seconds"], entry["peak_vram_gib"],
+                  entry["card_peak_vram_gib"])
         if run_id:
             try:
                 _append(run_id, entry)

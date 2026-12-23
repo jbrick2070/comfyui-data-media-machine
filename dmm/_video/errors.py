@@ -69,12 +69,13 @@ class ModelFilesMissing(RuntimeError):
     def __init__(self, tier: str, missing):
         self.tier = tier
         self.missing = list(missing)
+        hint = PROVISION_HINT.replace("dmm_provision.py", "dmm_provision.py --tier " + tier)
         lines = ["  - models/%s/%s (%s)" % (sub, name, problem)
                  for name, sub, problem in self.missing]
         super().__init__(
             "The %s video lane cannot start: %d model file(s) missing or incomplete:\n%s\n"
             "Nodes never download models. Close ComfyUI and %s, then start ComfyUI again."
-            % (tier, len(self.missing), "\n".join(lines), PROVISION_HINT))
+            % (tier, len(self.missing), "\n".join(lines), hint))
 
 
 __all__ = ["PROVISION_HINT", "EngineUsabilityReason", "EngineUnusable", "ModelFilesMissing"]

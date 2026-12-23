@@ -12,7 +12,7 @@ import random
 from datetime import datetime, timezone
 
 from . import geo, sun
-from .contracts import LIVE, SRC_CAMERA, STALE, Bundle, Script
+from .contracts import LIVE, MOVE_DRAW, MOVE_FILM, SRC_CAMERA, SRC_SATELLITE, SRC_SYNTHETIC, STALE, Bundle, Script
 from .llm.number_check import extract_numbers
 
 COMPASS = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
@@ -31,7 +31,8 @@ def _units(country: str) -> tuple[str, str]:
 
 
 def _temp(c: float, unit: str) -> str:
-    return f"{round(c * 9 / 5 + 32)} degrees" if unit == "F" else f"{round(c)} degrees"
+    n = round(c * 9 / 5 + 32) if unit == "F" else round(c)
+    return f"{n} degree{'' if abs(n) == 1 else 's'}"
 
 
 def _speed(kmh: float, unit: str) -> str:
@@ -80,7 +81,7 @@ def friendly_line(weather: dict, air: dict, unit: str, golden: bool, seed: int) 
     if (weather.get("wind_kmh") or 0) >= 40:
         options += ["Hold on to your hat."]
     if not options:
-        options = ["A calm moment to look around.", "That is the picture right now."]
+        options = ["A calm moment to look around.", "That is all for now."]
     return rng.choice(options)
 
 
@@ -117,6 +118,14 @@ def distill(bundle: Bundle, now: float, shots: list | None = None, seed: int = 0
             facts.append(f"Wind{frm} at {_speed(weather['wind_kmh'], unit_v)}{gust}.")
         if weather.get("humidity_pct") is not None:
             facts.append(f"Humidity is {round(weather['humidity_pct'])}%.")
+
+    h = _lane(bundle, "hours")
+    past = [c for t, c in zip((h or {}).get("data", {}).get("time") or [], (h or {}).get("data", {}).get("temp_c") or [])
+            if c is not None and now - 86400 <= t <= now]
+    if len(past) >= 20:
+        low, high = _temp(min(past), unit_t), _temp(max(past), unit_t)
+        facts.append(f"Over the last 24 hours the temperature stayed close to {low}." if low == high else
+                     f"Over the last 24 hours the temperature ranged from {low} to {high}.")
 
     a = _lane(bundle, "air")
     air = (a or {}).get("data") or {}
@@ -182,9 +191,15 @@ def distill(bundle: Bundle, now: float, shots: list | None = None, seed: int = 0
 
     if shots is not None:
         if any(s["source_kind"] == SRC_CAMERA for s in shots):
-            facts.append("Live pictures come from public cameras nearby.")
+            facts.append("The street pictures come from public cameras nearby.")
+        elif any(s["source_kind"] == SRC_SYNTHETIC and s.get("motion") == MOVE_DRAW for s in shots):
+            facts.append("There is no live camera nearby, so the last 24 hours are drawn from the data.")
         else:
             facts.append("There is no live camera nearby, so the pictures are drawn from the data.")
+        film = next((s["film"] for s in shots if s["source_kind"] == SRC_SATELLITE and s.get("motion") == MOVE_FILM), None)
+        if film:
+            facts.append("From above, satellite pictures show the last "
+                         + (f"{len(film['times'])} days." if film["clock"] == "day" else "24 hours."))
 
     facts.append(friendly_line(weather, air, unit_t, golden, seed))
     return facts

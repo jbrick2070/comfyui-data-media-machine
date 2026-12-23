@@ -15,6 +15,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import struct
 import time
 
@@ -28,6 +29,7 @@ MAP_CREDIT = "Map: © OpenStreetMap contributors, OpenMapTiles, OpenFreeMap"
 DEM_CREDIT = "Elevation: Mapzen terrain tiles"
 
 MAX_TILE_BYTES = 6 * 1024 * 1024
+SPIKE_M = 120.0        # a height point this far above every neighbour is bad data
 CACHE_MAX_AGE_S = 30 * 86400
 TILEJSON_MAX_AGE_S = 7 * 86400
 MAX_ZOOM = 14
@@ -50,9 +52,12 @@ def _cached(url: str, hosts: tuple[str, ...], max_age_s: float, max_bytes: int =
         if path.is_file():   # an old copy of a map beats no map
             return path.read_bytes()
         raise MapUnavailable(str(exc)) from exc
-    tmp = path.with_suffix(".%d.tmp" % time.monotonic_ns())
+    tmp = path.with_suffix(".%d-%d.tmp" % (os.getpid(), time.monotonic_ns()))
     tmp.write_bytes(body)
-    tmp.replace(path)
+    try:
+        tmp.replace(path)
+    except PermissionError:      # Windows: a drawing helper is reading the same tile, so it is saved already
+        tmp.unlink(missing_ok=True)
     return body
 
 
@@ -246,6 +251,25 @@ def features_near(lat: float, lon: float, z: int, wanted: tuple[str, ...], span:
 
 
 # ---------------- elevation ----------------
+def _without_spikes(grid):
+    """The open height data has single bad points: 2,838 m on the coast at Albany,
+    Australia, drew a needle on the horizon. A point this far above all eight of its
+    neighbours is replaced by their median; real peaks, the Alps included, stay
+    well under it. Three passes, for bad points that touch."""
+    import numpy as np
+
+    grid = grid.copy()
+    for _ in range(3):
+        around = np.stack([grid[1 + j:grid.shape[0] - 1 + j, 1 + i:grid.shape[1] - 1 + i]
+                           for j in (-1, 0, 1) for i in (-1, 0, 1) if i or j])
+        inner = grid[1:-1, 1:-1]
+        bad = inner - around.max(axis=0) > SPIKE_M
+        if not bad.any():
+            break
+        inner[bad] = np.median(around[:, bad], axis=0)
+    return grid
+
+
 class Elevation:
     """Metres above sea level around a place, from 2 x 2 terrarium tiles."""
 
@@ -275,7 +299,7 @@ class Elevation:
         with cf.ThreadPoolExecutor(max_workers=4) as pool:
             for i, j, h in pool.map(one, [(i, j) for i in range(2) for j in range(2)]):
                 grid[j * 256:(j + 1) * 256, i * 256:(i + 1) * 256] = h
-        self.grid = grid
+        self.grid = _without_spikes(grid)
 
     def at(self, lat, lon):
         """Elevation at points (scalars or arrays); NaN outside the tiles."""

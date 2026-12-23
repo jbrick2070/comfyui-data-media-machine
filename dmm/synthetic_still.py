@@ -8,6 +8,7 @@ renderer on GPUs; the label rule is the same.)
 """
 from __future__ import annotations
 
+import math
 import random
 
 from PIL import Image, ImageDraw, ImageFilter
@@ -36,12 +37,26 @@ def _sky_key(is_day: bool | None, cloud_pct, condition: str, golden: bool) -> st
     return "day_clear"
 
 
-def _clouds(img: Image.Image, weather: dict, key: str, horizon: int, rng: random.Random) -> Image.Image:
+def _clouds(img: Image.Image, weather: dict, key: str, horizon: int, rng: random.Random,
+            drift: float | None = None) -> Image.Image:
+    """Clouds for the measured cover. With ``drift`` (in widths of the sky) they
+    keep their shapes from picture to picture, move, and fade in and out."""
     w, h = img.size
     s = w / WIDTH
     layer = Image.new("L", img.size, 0)
     cd = ImageDraw.Draw(layer)
     cover = weather.get("cloud_pct")
+    if drift is not None:
+        rng = random.Random(5)  # noqa: S311 -- drawing, not security
+        for i in range(26):
+            cx, cy, r = rng.random(), rng.random(), rng.randint(60, 220) * s
+            depth, speed = rng.randint(60, 160), rng.uniform(0.8, 1.3)
+            shown = min(1.0, (20 if cover is None else cover) / 4 - i)
+            if shown <= 0:
+                break
+            x, y = ((cx + drift * speed) % 1.3 - 0.15) * w, cy * max(1, horizon * 0.7)
+            cd.ellipse([x - r, y - r / 3, x + r, y + r / 3], fill=int(depth * shown))
+        cover = 0
     for _ in range(int((20 if cover is None else cover) / 4)):
         cx, cy = rng.randint(int(-100 * s), w), rng.randint(0, max(1, int(horizon * 0.7)))
         r = rng.randint(int(60 * s), int(220 * s))
@@ -74,6 +89,77 @@ def _weather_marks(img: Image.Image, weather: dict, rng: random.Random, phase: f
     if "fog" in cond:
         img = Image.blend(img, Image.new("RGB", img.size, (196, 198, 202)), 0.45)
     return img
+
+
+def _sea(size: tuple[int, int], horizon: int, sky: tuple, light: float, wave_m: float, phase: float, glint):
+    """Open water below the horizon: a few swells crossing, seen in perspective.
+    ``glint`` is the sun's (x, strength) on the picture, or None."""
+    import numpy as np
+
+    w, h = size[0] // 2, (size[1] - horizon) // 2
+    down = (np.arange(h) + 0.7)[:, None] / h
+    far = 26.0 / down                                   # metres from the eye, near the horizon first
+    x, z = (np.arange(w)[None, :] / w - 0.5) * far * 1.6, np.broadcast_to(far, (h, w))
+    slope = np.zeros((h, w))
+    for length, angle, share in ((46, 0.35, 1.0), (27, -0.5, 0.7), (15, 1.1, 0.45), (8, 0.1, 0.3), (4.6, -1.0, 0.2)):
+        k = 2 * math.pi / length
+        ripple = np.cos(k * (x * math.sin(angle) + z * math.cos(angle)) + math.sqrt(9.81 * k) * phase)
+        slope += share * ripple * np.clip(length / (far * 0.09), 0, 1)   # too fine to see far away
+    slope *= 0.35 + 0.3 * min(4.0, wave_m)
+    top, hor = (np.array(c, float) for c in sky)
+    water = np.array((24, 66, 104), float) * light * 0.75 + top * 0.25
+    mirror = np.clip(0.75 * (1 - down) ** 3 + 0.10 * slope, 0, 0.9)[..., None]
+    img = water + (hor - water) * mirror + (slope * 9 * light)[..., None]
+    if glint is not None:
+        gx, strength = glint
+        spread = 0.03 + 0.10 * down
+        beam = np.exp(-(((np.arange(w)[None, :] / w) - gx) / spread) ** 2) * np.clip(slope + 0.35, 0, 1)
+        img += (beam * strength)[..., None] * np.array((255, 214, 150), float)
+    out = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8), "RGB")
+    return out.resize((size[0], size[1] - horizon), Image.Resampling.BICUBIC)
+
+
+def scene(weather: dict, key: str, lat: float, lon: float, unix: float, size: tuple[int, int], seed: int = 0,
+          marine: dict | None = None, drift: float = 0.0, phase: float = 0.0) -> Image.Image:
+    """Where there is no map to draw: the sky of one moment over open water, or
+    over a plain skyline on land. The view faces the sun's side of the sky."""
+    from .sun import sun_position
+
+    w, h = size
+    rng = random.Random(seed)  # noqa: S311 -- drawing, not security
+    top, hor = _SKIES[key]
+    horizon = int(h * 0.56)
+    img = Image.new("RGB", size)
+    px = ImageDraw.Draw(img)
+    for y in range(horizon):
+        t = y / max(1, horizon - 1)
+        px.line([(0, y), (w, y)], fill=tuple(int(a + (b - a) * t) for a, b in zip(top, hor)))
+    cloud = weather.get("cloud_pct") or 0
+    if key == "night" and cloud < 70:
+        for _ in range(160):
+            x, y, b = rng.randint(0, w), rng.randint(0, horizon), rng.randint(90, 200)
+            px.ellipse([x, y, x + w // 1000, y + w // 1000], fill=(b, b, min(255, b + 20)))
+    alt, az = sun_position(lat, lon, unix)
+    aside = (az - (180 if lat >= 0 else 0) + 540) % 360 - 180       # degrees from the middle of the picture
+    sun_x, sun_y, r = w * (0.5 + aside / 180), horizon * (1 - alt / 75), w * 0.018
+    glint = None
+    if alt > -1 and cloud < 85:
+        px.ellipse([sun_x - r, sun_y - r, sun_x + r, sun_y + r], fill=(255, 240, 200) if alt > 7 else (255, 196, 120))
+        glint = (sun_x / w, 0.85 * (1 - cloud / 100) * max(0.25, 1 - alt / 90))
+    img = _clouds(img, weather, key, horizon, rng, drift)
+    light = {"night": 0.5, "dusk": 0.6, "day_storm": 0.6, "day_cloudy": 0.8}.get(key, 1.0)
+    if marine and marine.get("wave_m") is not None:
+        img.paste(_sea(size, horizon, (top, hor), light, float(marine["wave_m"]), phase, glint), (0, horizon))
+    else:
+        px = ImageDraw.Draw(img)
+        ground = tuple(int(c * light) for c in (54, 62, 58))
+        px.rectangle([0, horizon, w, h], fill=ground)
+        towers, x = random.Random(seed), 0  # noqa: S311 -- drawing, not security
+        while x < w:
+            tw, th = towers.randint(w // 42, w // 12), towers.randint(h // 32, h // 5)
+            px.rectangle([x, horizon - th, x + tw, horizon], fill=tuple(int(c * 0.7) for c in ground))
+            x += tw + towers.randint(0, w // 70)
+    return _weather_marks(img, weather, random.Random(seed + 1), phase)  # noqa: S311 -- drawing
 
 
 def render(weather: dict, seed: int = 0, golden_hour: bool = False, marine: dict | None = None) -> Image.Image:

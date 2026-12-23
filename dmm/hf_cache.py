@@ -1,5 +1,5 @@
 # Copied from ComfyUI-OldTimeRadio otr_hf_home_pin.py at OTR commit b6d272690984006dfaf44fa4ed09083434b81ee1 (2026-12-19).
-# Changes for DMM: kept the HF_HOME chooser only (no models-config scanner), env through dmm._shared.env, added offline().
+# Changes for DMM: kept the HF_HOME chooser only (no models-config scanner), env through dmm._shared.env, added offline() and hub_cache_dirs().
 """One Hugging Face cache folder for DMM, and no downloads from it at run time.
 
 Stdlib only; nothing happens at import. Two jobs:
@@ -224,10 +224,30 @@ def hub_cache_dir() -> Path:
     return Path(_user_hf_cache()) / "hub"
 
 
+def hub_cache_dirs() -> list[Path]:
+    """Every ``hub`` folder a model may already be in, the one new files go to
+    first. HF_HUB_CACHE hides HF_HOME/hub and the user cache from
+    huggingface_hub, but models fetched before it was set are still there."""
+    dirs = [hub_cache_dir()]
+    home = (dmm_env.get("HF_HOME") or "").strip()
+    if home:
+        dirs.append(Path(os.path.expanduser(home)) / "hub")
+    dirs.append(Path(_user_hf_cache()) / "hub")
+    return list(dict.fromkeys(dirs))
+
+
 def local_snapshot(repo_id: str, required: tuple[str, ...] = ("config.json",)) -> Optional[Path]:
     """The newest local snapshot folder of ``repo_id`` that holds every file in
-    ``required``, or None. Disk only; never imports huggingface_hub."""
-    repo_dir = hub_cache_dir() / ("models--" + repo_id.replace("/", "--"))
+    ``required``, or None. Folders are tried in :func:`hub_cache_dirs` order.
+    Disk only; never imports huggingface_hub."""
+    for hub in hub_cache_dirs():
+        snap = _snapshot_in(hub / ("models--" + repo_id.replace("/", "--")), required)
+        if snap is not None:
+            return snap
+    return None
+
+
+def _snapshot_in(repo_dir: Path, required: tuple[str, ...]) -> Optional[Path]:
     snapshots = repo_dir / "snapshots"
     preferred: Optional[str] = None
     ref = repo_dir / "refs" / "main"

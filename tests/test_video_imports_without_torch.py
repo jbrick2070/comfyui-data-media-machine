@@ -52,6 +52,9 @@ if sys.argv[2] == "dmm.nodes.render":
     assert req["tier"][0] == list(contracts.TIERS)
     assert req["tier"][1]["default"] == "16gb"
     assert req["seed"][0] == "INT"
+    assert list(req) == ["shots", "tier", "seed"]      # a saved graph's widgets keep their places
+    options, extra = cls.INPUT_TYPES()["optional"]["video_model"]
+    assert options == list(contracts.VIDEO_MODELS) and extra["default"] == contracts.MODEL_FAST
 if sys.argv[2] == "dmm._video.render":
     mod.lane_class("16gb"); mod.lane_class("24gb"); mod.lane_class("8gb_lite")
 leaked = sorted(m for m in sys.modules if m.split(".")[0] in BLOCKED)

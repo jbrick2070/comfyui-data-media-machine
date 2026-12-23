@@ -182,11 +182,12 @@ def _anchor(place: Place, rank: int = 0) -> tuple[float, float, float]:
     return (0.0, 0.0, 5.0)
 
 
-def view_for(place: Place, role: str, index: int = 0) -> View:
+def view_for(place: Place, role: str, index: int = 0, turn: float = 0.0) -> View:
+    """Where a shot looks from; ``turn`` degrees further around the place."""
     ax, ay, az = _anchor(place, index)
     dist, eye_h = {"wide": (1050.0, 380.0), "street": (430.0, 95.0), "detail": (300.0, 60.0)}.get(role, (430.0, 95.0))
     dist += az * 1.6
-    bearing = math.radians(205 + 70 * index)
+    bearing = math.radians(205 + 70 * index + turn)
     return View((ax + dist * math.sin(bearing), ay + dist * math.cos(bearing), eye_h + az * 0.7), (ax, ay, az))
 
 
@@ -308,8 +309,10 @@ def _dashed(draw, p, q, fill, width, dash):
 
 
 def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, int] = (1664, 960),
-         seed: int = 0, phase: float = 0.0, supersample: float = 2.0, max_buildings: int = MAX_BUILDINGS):
-    """One picture of the place. ``phase`` is seconds into an animation."""
+         seed: int = 0, phase: float = 0.0, supersample: float = 2.0, max_buildings: int = MAX_BUILDINGS,
+         key: str | None = None, drift: float | None = None):
+    """One picture of the place. ``phase`` is seconds into an animation, ``key``
+    asks for one kind of sky, ``drift`` moves the clouds (see synthetic_still)."""
     import numpy as np
     from PIL import Image, ImageDraw
 
@@ -318,7 +321,7 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
     alt, az = sun_position(place.lat, place.lon, unix)
     cond = (weather.get("condition") or "").lower()
     cloud = weather.get("cloud_pct") or 0
-    key = synthetic_still._sky_key(alt > -6, cloud, cond, -6 < alt < 7 and cloud < 85)
+    key = key or synthetic_still._sky_key(alt > -6, cloud, cond, -6 < alt < 7 and cloud < 85)
     night = key == "night"
     light = 0.5 if night else 0.62 if key in ("dusk", "day_storm") else 0.82 if key == "day_cloudy" else 1.0
     top, hor = synthetic_still._SKIES[key]
@@ -378,7 +381,7 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
             sx, sy, r = cx + f * sv[0] / sv[2], cy - f * sv[1] / sv[2], W * 0.018
             d.ellipse([sx - r, sy - r, sx + r, sy + r], fill=(255, 240, 200) if alt > 7 else (255, 196, 120))
     if horizon > 10:
-        img = synthetic_still._clouds(img, weather, key, int(min(horizon, H)), rng)
+        img = synthetic_still._clouds(img, weather, key, int(min(horizon, H)), rng, drift)
         d = ImageDraw.Draw(img)
 
     white = "snow" in cond

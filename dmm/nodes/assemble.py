@@ -6,7 +6,13 @@ inside ``execute`` only.
 """
 from __future__ import annotations
 
+import logging
+import math
+
 from ..contracts import T_BUNDLE, T_CLIPS, T_VOICE
+
+log = logging.getLogger("data_media_machine.assemble")
+CLOSING_ZOOM_S = 8.0  # about how long each closing picture stays up
 
 
 def _music_to_wav(music) -> str | None:
@@ -37,6 +43,71 @@ def _music_to_wav(music) -> str | None:
     return paths.to_rel(out)
 
 
+def _closing_zooms(run_id: str, seconds: float, size: tuple, fps: float) -> list:
+    """The last resort with no network: slow zooms over this run's own pictures,
+    satellite first, for ``seconds`` once joined."""
+    import time
+
+    from .. import paths, record
+    from ..assemble.mux import CROSSFADE_S
+    from ..contracts import CAMERA_LABEL, CAMERA_ZOOM_LABEL, SRC_SATELLITE
+    from ..still_zoom import write_zoom
+
+    try:
+        shots = record.read_stage(run_id, "scenes")["shots"]
+        shots = [s for s in shots if paths.from_rel(s["still_path"]).is_file()]
+    except (OSError, ValueError, KeyError):
+        return []
+    shots.sort(key=lambda s: s["source_kind"] != SRC_SATELLITE)
+    count = max(1, round(seconds / CLOSING_ZOOM_S)) if shots else 0
+    clips = []
+    for i in range(count):
+        started, shot = time.perf_counter(), shots[i % len(shots)]
+        out = paths.sub_dir("clips", run_id) / f"closing{i + 1}.mp4"
+        frames = math.ceil((seconds + CROSSFADE_S * (count - 1)) / count * fps)
+        write_zoom(paths.from_rel(shot["still_path"]), out, size, frames, fps, inward=i % 2 == 0)
+        clips.append({"shot_id": f"closing{i + 1}", "mp4_path": paths.to_rel(out), "frames": frames, "fps": fps,
+                      "source_kind": shot["source_kind"],
+                      "label": shot["label"].replace(CAMERA_LABEL, CAMERA_ZOOM_LABEL, 1),
+                      "seconds_to_render": round(time.perf_counter() - started, 3), "peak_vram_gib": 0.0})
+    return clips
+
+
+def _closing(bundle: dict, now: float, seconds: float, size: tuple, fps: float) -> tuple[list, list]:
+    """Where there is no map to fly over: the whole region from space over the last
+    24 hours, else a sky and sea drawn from the data. Returns (clips, credits)."""
+    import time
+
+    from .. import day, drawing, films, globe, paths
+    from ..contracts import SRC_SATELLITE, SRC_SYNTHETIC, SYNTHETIC_LABEL
+    from ..providers.cameras import GIBS_CREDIT
+
+    started, loc, run_id = time.perf_counter(), bundle["location"], bundle.get("run_id", "")
+    if not loc:
+        return [], []
+    out = paths.sub_dir("clips", run_id) / "closing.mp4"
+    clip = {"shot_id": "closing", "mp4_path": paths.to_rel(out), "peak_vram_gib": 0.0}
+    try:
+        film, label, _last = films.satellite_day(loc, now, size, out, films.WIDE_HALF_KM, seconds)
+        clip.update(frames=film["frames"], fps=film["fps"], source_kind=SRC_SATELLITE, label=label,
+                    film={k: film[k] for k in ("times", "show", "clock")})
+        credits = [GIBS_CREDIT, films.GEOCOLOR_CREDIT]
+    except films.NoFilm as exc:
+        log.info("[DMM.assemble] no wide satellite film: %s", exc)
+        lanes, credits = bundle.get("lanes") or {}, []
+        weather = (lanes.get("weather") or {}).get("data") or {}
+        if not weather:
+            return [], []
+        held = max(1, round(fps / 12.5))
+        job = {"kind": "sky_day", "lat": loc["lat"], "lon": loc["lon"], "start": now, "end": now + 1, "part": [0, 1],
+               "hours": {"time": [now - 3600, now + 3600], **{k: [weather.get(k)] * 2 for k in day.SERIES}},
+               "marine": (lanes.get("marine") or {}).get("data"), "seed": 1, "size": list(size),
+               "count": max(2, math.ceil(seconds * fps / held))}
+        frames = globe._write_clip(drawing.pictures(job), size, fps, held, out)
+        clip.update(frames=frames, fps=fps, source_kind=SRC_SYNTHETIC, label=SYNTHETIC_LABEL)
+    return [dict(clip, seconds_to_render=round(time.perf_counter() - started, 3))], credits
+
+
 def _with_map_clips(clips: list, voice: dict, bundle: dict | None, opener: bool, fill: bool) -> tuple[list, dict | None]:
     """Add the shared globe opener, and a closing flyover when the narration is
     longer than the picture. Returns new clips and a bundle with their credits."""
@@ -49,7 +120,7 @@ def _with_map_clips(clips: list, voice: dict, bundle: dict | None, opener: bool,
 
     size = _video_size(paths.from_rel(clips[0]["mp4_path"]))
     fps = float(clips[0].get("fps") or 24)
-    loc, now, run_id = bundle["location"], time.time(), bundle.get("run_id", "")
+    loc, now, run_id = bundle["location"], bundle.get("created_at") or time.time(), bundle.get("run_id", "")
     out, credits = list(clips), list(bundle.get("credits", []))
     if opener:
         clip, owed = globe.render_opener(loc, now, size, fps, run_id)
@@ -64,6 +135,10 @@ def _with_map_clips(clips: list, voice: dict, bundle: dict | None, opener: bool,
             if made:
                 out.append(made[0])
                 credits += [c for c in made[1] if c not in credits]
+            else:
+                more, owed = _closing(bundle, now, missing + CROSSFADE_S + 0.5, size, fps)
+                out += more or _closing_zooms(run_id, missing + CROSSFADE_S + 0.5, size, fps)
+                credits += [c for c in owed if c not in credits]
     return out, dict(bundle, credits=credits)
 
 

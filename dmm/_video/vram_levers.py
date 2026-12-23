@@ -170,4 +170,106 @@ def free_pipeline_residue(*, reason: str = "") -> dict:
     return report
 
 
-__all__ = ["free_pipeline_residue"]
+def flush_comfy_models(*, reason: str = "") -> dict:
+    """Full DynamicVRAM + pinned-RAM teardown through ComfyUI's own manager.
+
+    Order matters (matches ``comfy/model_management.py``):
+      1. ``mm.reset_cast_buffers()`` FIRST while models are still listed in
+         ``mm.current_loaded_models`` -- bounces ``DIRTY_MMAPS``, clears
+         ``CROSS_STEP_STATE`` and ``STREAM_*_CAST_BUFFERS``, and resets
+         ``patches*`` ``HostBuffer`` allocations.
+      2. ``mm.unload_all_models()`` -- pops each ``LoadedModel`` and calls
+         ``partially_unload(1e32)`` + ``partially_unload_ram(1e32)``.
+      3. ``mm.cleanup_ephemeral_models()`` (if available).
+      4. ``gc.collect()``.
+      5. ``mm.cleanup_models()`` and ``mm.cleanup_models_gc()`` (if available).
+      6. ``mm.soft_empty_cache(force=True)`` and CUDA synchronize / empty / IPC collect.
+
+    Uses ``except Exception`` (never ``BaseException``) so ComfyUI's
+    ``InterruptProcessingException`` is never swallowed. Best-effort: never raises.
+    """
+    import gc
+
+    steps_run: list = []
+    steps_failed: list = []
+    before = _vram_snapshot()
+
+    mm = None
+    try:
+        import comfy.model_management as mm  # type: ignore
+    except Exception as exc:  # noqa: BLE001
+        steps_failed.append(f"import comfy.model_management ({exc})")
+        mm = None
+
+    if mm is not None:
+        for name in ("reset_cast_buffers", "unload_all_models", "cleanup_ephemeral_models"):
+            fn = getattr(mm, name, None)
+            if not callable(fn):
+                continue
+            try:
+                fn()
+                steps_run.append(name)
+            except Exception as exc:  # noqa: BLE001
+                steps_failed.append(f"{name} ({exc})")
+
+    try:
+        gc.collect()
+        steps_run.append("gc.collect")
+    except Exception as exc:  # noqa: BLE001
+        steps_failed.append(f"gc.collect ({exc})")
+
+    if mm is not None:
+        for name in ("cleanup_models", "cleanup_models_gc"):
+            fn = getattr(mm, name, None)
+            if not callable(fn):
+                continue
+            try:
+                fn()
+                steps_run.append(name)
+            except Exception as exc:  # noqa: BLE001
+                steps_failed.append(f"{name} ({exc})")
+        try:
+            mm.soft_empty_cache(force=True)
+            steps_run.append("soft_empty_cache")
+        except Exception as exc:  # noqa: BLE001
+            steps_failed.append(f"soft_empty_cache ({exc})")
+
+    try:
+        import torch  # type: ignore
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+            steps_run.append("cuda.synchronize")
+            torch.cuda.empty_cache()
+            steps_run.append("cuda.empty_cache")
+            torch.cuda.ipc_collect()
+            steps_run.append("cuda.ipc_collect")
+    except Exception as exc:  # noqa: BLE001
+        steps_failed.append(f"cuda flush ({exc})")
+
+    after = _vram_snapshot()
+    free_mb_after = after["free_mb"]
+    report = {
+        "reason": reason,
+        "steps_run": steps_run,
+        "steps_failed": steps_failed,
+        "before_alloc_mb": before["alloc_mb"],
+        "after_alloc_mb": after["alloc_mb"],
+        "before_reserved_mb": before["reserved_mb"],
+        "after_reserved_mb": after["reserved_mb"],
+        "free_gb_after": (
+            free_mb_after / 1024.0 if free_mb_after == free_mb_after else float("nan")
+        ),
+        "total_gb": (
+            after["total_mb"] / 1024.0
+            if after["total_mb"] == after["total_mb"] else float("nan")
+        ),
+    }
+    tag = f" ({reason})" if reason else ""
+    log.info(
+        "[VRAMLevers] flush_comfy_models%s: ran=%s failed=%s | free=%.0f MB",
+        tag, steps_run, steps_failed, after["free_mb"],
+    )
+    return report
+
+
+__all__ = ["free_pipeline_residue", "flush_comfy_models"]

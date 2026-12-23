@@ -36,13 +36,13 @@ class DMMScript:
         from ..llm.rewrite import rewrite_narration, template_narration
         from ..record import write_stage
 
-        facts = distill(bundle, time.time(), shots=shots, seed=int(seed))
+        facts = distill(bundle, bundle.get("created_at") or time.time(), shots=shots, seed=int(seed))
         numbers = build_script(facts, "", False)["numbers"]
         from ..stagelog import stage
 
         with stage("script", bundle.get("run_id", "")):
             if llm_rewrite:
-                narration, rewritten = rewrite_narration(facts, style, numbers)
+                narration, rewritten = rewrite_narration(facts, style, numbers, seed=int(seed))
             else:
                 narration, rewritten = template_narration(facts), False
         script = build_script(facts, narration, rewritten)

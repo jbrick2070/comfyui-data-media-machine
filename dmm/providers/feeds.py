@@ -96,6 +96,32 @@ class OpenMeteoWeather(Provider):
 
 
 @register
+class OpenMeteoHours(Provider):
+    """The last day hour by hour, for the shots in which the day passes."""
+
+    id = "open_meteo_hours"
+    lane = "hours"
+    hosts = ("api.open-meteo.com",)
+    credit = OpenMeteoWeather.credit
+    max_age_s = 3 * 3600
+    FIELDS = {"temp_c": "temperature_2m", "humidity_pct": "relative_humidity_2m", "code": "weather_code",
+              "cloud_pct": "cloud_cover", "wind_kmh": "wind_speed_10m"}
+
+    def url(self, loc: Location) -> str:
+        return "https://api.open-meteo.com/v1/forecast?" + _q({
+            "latitude": _r4(loc["lat"]), "longitude": _r4(loc["lon"]), "hourly": ",".join(self.FIELDS.values()),
+            "past_hours": 30, "forecast_hours": 2, "timezone": "GMT", "timeformat": "unixtime"})
+
+    def fetch(self, loc: Location) -> Lane:
+        h = (self.get_json(self.url(loc)) or {}).get("hourly") or {}
+        times = h.get("time") or []
+        if len(times) < 24 or not any(v is not None for v in h.get("temperature_2m") or []):
+            return unavailable(self.lane, self.id, "no hourly weather in the response")
+        data = {"time": times, **{name: h.get(field) or [] for name, field in self.FIELDS.items()}}
+        return self.make_lane(data, float(max((t for t in times if t <= base.now()), default=times[0])))
+
+
+@register
 class AviationWeatherMetar(Provider):
     """Fallback: the nearest airport's METAR observation (US NOAA, worldwide)."""
 

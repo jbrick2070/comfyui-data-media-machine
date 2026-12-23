@@ -8,7 +8,7 @@ import shutil
 import pytest
 
 from dmm import geo, globe, maptiles, paths
-from dmm.contracts import MAP_LABEL, SRC_CAMERA, SRC_MAP, SRC_SYNTHETIC, SYNTHETIC_LABEL
+from dmm.contracts import MAP_LABEL, MOVE_ZOOM, SRC_CAMERA, SRC_MAP, SRC_SYNTHETIC, SYNTHETIC_LABEL
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
 TIMBUKTU = (16.7735, -3.0074)
@@ -113,7 +113,7 @@ def test_scene_source_uses_the_map_and_keeps_the_label(replay_map):
     shots, credits, _notes = choose_scenes(bundle, 2, use_cameras=False, use_satellite=False)
     assert {s["label"] for s in shots} == {SYNTHETIC_LABEL} and {s["source_kind"] for s in shots} == {SRC_SYNTHETIC}
     assert maptiles.MAP_CREDIT in credits
-    assert "vector" in shots[0]["prompt"]
+    assert {(s["motion"], s["prompt"]) for s in shots} == {(MOVE_ZOOM, "")}  # the video model adds clouds to a clear sky
     _shots, credits, _notes = choose_scenes(bundle, 1, use_cameras=False, use_satellite=False, use_map=False)
     assert credits == []
 
@@ -218,3 +218,45 @@ def test_opener_ends_on_the_street_map_at_any_latitude(lat, state_dir, monkeypat
     op = globe.Opener({"name": "X", "lat": lat, "lon": 20.0, "country": ""}, 0.0, (416, 240))
     op.frame(globe.OPENER_S)
     assert used == [14] and op.end_view == pytest.approx(globe.PIN_VIEW_M)
+
+
+def test_lone_bad_heights_are_removed_and_real_peaks_stay():
+    import numpy as np
+
+    from dmm import maptiles
+
+    grid = np.zeros((64, 64), np.float32)
+    grid[10, 10] = 2838.0                      # one bad point on a coast
+    grid[30, 30], grid[30, 31] = 1517.0, 1182.0  # two that touch
+    peak = np.hypot(*(np.mgrid[0:64, 0:64] - 50)) < 8
+    grid[peak] = 2400.0
+    grid[50, 50] = 2470.0                      # a real summit on its mountain
+    out = maptiles._without_spikes(grid)
+    assert out[10, 10] == 0 and out[30, 30] < 121 and out[30, 31] < 121
+    assert out[50, 50] == 2470.0 and (out[peak] >= 2400.0).all()
+    assert grid[10, 10] == 2838.0              # the input is not changed
+
+
+@pytest.mark.parametrize("name", ["Funafuti", "Adamstown, PN"])
+def test_land_never_fills_open_ocean_on_the_turning_globe(name, monkeypatch):
+    """A coast near the exact far side of the globe jumped straight across the
+    ocean in front, and a wedge of the Pacific was painted as land."""
+    import numpy as np
+
+    from dmm import geo, globe
+
+    monkeypatch.setattr(globe, "LAND", (255, 0, 0))
+    monkeypatch.setattr(globe, "SEA", (0, 0, 255))
+    loc = geo.locate(name, allow_online=False)
+    opener = globe.Opener(loc, 1797991000.0, (320, 184), online=False)
+    pacific = globe._unit(np.array([-30.0, -40.0, -15.0, 0.0]), np.array([-120.0, -130.0, -115.0, -150.0]))
+    for second in np.arange(1.0, 2.6, 0.1):
+        lat, lon, width = globe.camera_at(float(second), loc["lat"], loc["lon"], opener.end_view)
+        img = np.asarray(opener._map((lat, lon, width), 1.0)[0].convert("RGB"), dtype=int)
+        r, la, lo = 320 / width * globe.EARTH_M, np.radians(lat), np.radians(lon)
+        x = pacific @ [-np.sin(lo), np.cos(lo), 0.0]
+        y = pacific @ [-np.sin(la) * np.cos(lo), -np.sin(la) * np.sin(lo), np.cos(la)]
+        for px, py, z in zip(160 + r * x, 92 - r * y, pacific @ globe._unit(lat, lon)):
+            if z > 0.2 and 1 < px < 318 and 1 < py < 182:
+                red, _, blue = img[int(py), int(px)]
+                assert blue > red, (name, round(float(second), 1))

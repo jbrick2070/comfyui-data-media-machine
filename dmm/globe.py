@@ -91,6 +91,25 @@ def _inside(lon: float, lat: float, ring) -> bool:
     return bool((at > lon).sum() % 2)
 
 
+def _round_the_edge(x, y, far):
+    """Outline points on the unit circle, joined along it. A coast close to the
+    middle of the far side jumps from one edge of the globe to the other; a
+    straight line there filled open ocean with land."""
+    import numpy as np
+
+    x1, y1 = np.roll(x, -1), np.roll(y, -1)
+    turn = np.arctan2(x * y1 - y * x1, x * x1 + y * y1)
+    at, xs, ys = [], [], []
+    for i in np.nonzero(far & np.roll(far, -1) & (np.abs(turn) > 0.05))[0]:
+        steps = math.atan2(y[i], x[i]) + np.linspace(0, turn[i], 2 + int(abs(turn[i]) / 0.05))[1:-1]
+        at += [i + 1] * len(steps)
+        xs.append(np.cos(steps))
+        ys.append(np.sin(steps))
+    if not at:
+        return x, y
+    return np.insert(x, at, np.concatenate(xs)), np.insert(y, at, np.concatenate(ys))
+
+
 # ---------------- camera path ----------------
 def _ease(t: float) -> float:
     t = max(0.0, min(1.0, t))
@@ -211,7 +230,7 @@ class Opener:
                 far = z < 0
                 if far.any():
                     n = np.maximum(np.hypot(x, y), 1e-9)
-                    x, y = np.where(far, x / n, x), np.where(far, y / n, y)
+                    x, y = _round_the_edge(np.where(far, x / n, x), np.where(far, y / n, y), far)
                 pts = np.clip(to_px(x, y), -40 * W, 40 * W)
                 if len(pts) < 3 or np.ptp(pts[:, 0]) < 1 and np.ptp(pts[:, 1]) < 1:
                     continue
@@ -392,11 +411,8 @@ def _graticule() -> _Rings:
 
 # ---------------- writing clips ----------------
 def _write_clip(frames, size: tuple[int, int], fps: float, held: int, out: Path) -> int:
-    """Pipe pictures to ffmpeg, each shown for ``held`` video frames."""
-    import tempfile
-
-    from ._shared import proc
-    from .assemble.mux import AssembleError, _ffmpeg
+    """Pipe pictures (or their raw RGB bytes) to ffmpeg, each shown for ``held`` video frames."""
+    from .assemble.mux import _ffmpeg, _run_fed
 
     rate = Fraction(fps).limit_denominator(1001)
     argv = [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
@@ -405,26 +421,16 @@ def _write_clip(frames, size: tuple[int, int], fps: float, held: int, out: Path)
             "-crf", "17", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
             "-movflags", "+faststart", str(out)]
     count = 0
-    with tempfile.TemporaryFile() as errors:
-        child = proc.popen(argv, stdin=proc.PIPE, stdout=proc.DEVNULL, stderr=errors)
-        try:
-            for img in frames:
-                data = img.tobytes()
-                for _ in range(held):
-                    child.stdin.write(data)
-                    count += 1
-            child.stdin.close()
-            code = child.wait(timeout=600)
-        except OSError:                      # ffmpeg stopped reading: report why below
-            code = child.wait(timeout=60) or 1
-        except BaseException:
-            child.kill()
-            child.wait()
-            raise
-        if code != 0:
-            errors.seek(0)
-            raise AssembleError("drawing the map clip failed: %s"
-                                % paths.redact(errors.read()[-400:].decode("utf-8", "replace")))
+
+    def data():
+        nonlocal count
+        for img in frames:
+            pixels = img if isinstance(img, bytes) else img.tobytes()
+            for _ in range(held):
+                yield pixels
+                count += 1
+
+    _run_fed(argv, data(), "drawing the clip")
     return count
 
 
@@ -440,18 +446,48 @@ def _held(fps: float) -> int:
     return max(1, round(fps / 12.5))
 
 
+def opener_painter(job: dict):
+    op = Opener(job["loc"], job["now"], tuple(job["size"]))
+    return lambda i: op.frame(i / job["fps"])
+
+
 def render_opener(loc: dict, now: float, size: tuple[int, int], fps: float,
                   run_id: str = "") -> tuple[Clip, list[str]]:
     import time
 
+    from . import drawing
+
     started = time.perf_counter()
-    op = Opener(loc, now, size)
+    op = Opener(loc, now, size)               # fetches the map; the helpers read the saved copy
     for note in op.notes:
         log.info("[DMM.globe] %s", note)
     out = paths.sub_dir("clips", run_id) / "opener.mp4" if run_id else paths.sub_dir("clips") / "opener.mp4"
-    total = round(OPENER_S * fps)
-    n = _write_clip((op.frame(i / fps) for i in range(total)), size, fps, 1, out)
+    job = {"kind": "opener", "loc": dict(loc), "now": now, "fps": fps, "size": list(size), "count": round(OPENER_S * fps)}
+    n = _write_clip(drawing.pictures(job), size, fps, 1, out)
     return _clip("opener", out, n, fps, started), op.credits
+
+
+def flyover_painter(job: dict):
+    from . import place_scene
+    from .hud import _font
+
+    size, steps, seconds = tuple(job["size"]), job["count"], job["seconds"]
+    place = place_scene.load(float(job["loc"]["lat"]), float(job["loc"]["lon"]))
+    legs = place_scene.tour(place, seconds)
+    font = _font(max(12, int(size[1] * 0.026)))
+    names = [place_scene.sights_in(place, leg(0.5), size, font) for leg in legs]
+
+    def picture(i: int):
+        k = i * len(legs) // steps
+        first = math.ceil(k * steps / len(legs))
+        last = math.ceil((k + 1) * steps / len(legs)) - 1
+        view = legs[k]((i - first) / max(1, last - first))
+        img = place_scene.draw(place, view, job["weather"], job["now"], size, seed=3, phase=i * job["held"] / job["fps"],
+                               supersample=1.0 if size[1] > 700 else 1.6, max_buildings=1200)
+        place_scene.name_sights(img, place, view, names[k], font)
+        return img
+
+    return picture
 
 
 def render_flyover(loc: dict, weather: dict, now: float, seconds: float, size: tuple[int, int], fps: float,
@@ -460,8 +496,7 @@ def render_flyover(loc: dict, weather: dict, now: float, seconds: float, size: t
     nothing to show."""
     import time
 
-    from . import place_scene
-    from .hud import _font
+    from . import drawing, place_scene
 
     started = time.perf_counter()
     try:
@@ -469,24 +504,9 @@ def render_flyover(loc: dict, weather: dict, now: float, seconds: float, size: t
     except MapUnavailable as exc:
         log.info("[DMM.globe] no flyover: %s", paths.redact(str(exc)))
         return None
-    seconds = min(MAX_FLYOVER_S, max(2.0, seconds))
-    held = _held(fps)
-    steps = math.ceil(seconds * fps / held)
-    legs = place_scene.tour(place, seconds)
-    font = _font(max(12, int(size[1] * 0.026)))
-    names = [place_scene.sights_in(place, leg(0.5), size, font) for leg in legs]
+    seconds, held = min(MAX_FLYOVER_S, max(2.0, seconds)), _held(fps)
     out = paths.sub_dir("clips", run_id) / "flyover.mp4" if run_id else paths.sub_dir("clips") / "flyover.mp4"
-
-    def pictures():
-        for i in range(steps):
-            k = i * len(legs) // steps
-            first = math.ceil(k * steps / len(legs))
-            last = math.ceil((k + 1) * steps / len(legs)) - 1
-            view = legs[k]((i - first) / max(1, last - first))
-            img = place_scene.draw(place, view, weather, now, size, seed=3, phase=i * held / fps,
-                                   supersample=1.0 if size[1] > 700 else 1.6, max_buildings=1200)
-            place_scene.name_sights(img, place, view, names[k], font)
-            yield img
-
-    n = _write_clip(pictures(), size, fps, held, out)
+    job = {"kind": "flyover", "loc": dict(loc), "weather": weather, "now": now, "seconds": seconds, "held": held,
+           "fps": fps, "size": list(size), "count": math.ceil(seconds * fps / held)}
+    n = _write_clip(drawing.pictures(job), size, fps, held, out)
     return _clip("flyover", out, n, fps, started), place.credits

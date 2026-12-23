@@ -13,6 +13,15 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 
+@pytest.fixture(autouse=True)
+def no_real_model_cache(tmp_path_factory, monkeypatch):
+    """Tests never see the models this computer happens to have."""
+    empty = tmp_path_factory.mktemp("empty_cache")
+    for name in ("HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(empty))
+
+
 @pytest.fixture
 def state_dir(tmp_path):
     from dmm import paths

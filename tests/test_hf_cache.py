@@ -56,3 +56,29 @@ def test_local_snapshot(tmp_path, monkeypatch):
     assert hf_cache.local_snapshot("org/name", ("config.json",)) is None
     (snap / "config.json").write_text("{}", encoding="utf-8")
     assert hf_cache.local_snapshot("org/name", ("config.json",)) == snap
+
+
+def _snapshot(hub, repo="models--org--name"):
+    snap = hub / repo / "snapshots" / ("b" * 40)
+    snap.mkdir(parents=True)
+    (snap / "config.json").write_text("{}", encoding="utf-8")
+    return snap
+
+
+def test_local_snapshot_looks_past_hf_hub_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hf"))
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "user"))
+    in_user = _snapshot(tmp_path / "user" / "huggingface" / "hub")
+    assert hf_cache.local_snapshot("org/name") == in_user
+    in_home = _snapshot(tmp_path / "hf" / "hub")
+    assert hf_cache.local_snapshot("org/name") == in_home
+    in_hub_cache = _snapshot(tmp_path / "hf")
+    assert hf_cache.local_snapshot("org/name") == in_hub_cache
+
+
+def test_new_files_still_go_where_huggingface_hub_reads(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "a"))
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "b"))
+    assert hf_cache.hub_cache_dirs()[:2] == [tmp_path / "a", tmp_path / "b" / "hub"]
+    assert hf_cache.hub_cache_dir() == tmp_path / "a"

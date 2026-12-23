@@ -63,7 +63,8 @@ def test_every_tier_renders_on_its_own_lane():
     b = _builder()
     for tier in b.TIERS:
         prompt = b.api_prompt(tier)
-        assert prompt["5"]["inputs"]["tier"] == tier
+        assert prompt["5"]["inputs"]["tier"] == tier and prompt["5"]["inputs"]["video_model"] == "fast (no AI)"
+    assert b.api_prompt("16gb", video_model="LTX-2.5")["5"]["inputs"]["video_model"] == "LTX-2.5"
     assert b.api_prompt("8gb_lite")["4"]["inputs"]["llm_rewrite"] is False
 
 
@@ -131,7 +132,7 @@ def test_whole_graph(place, replay, state_dir, monkeypatch):
     from dmm.acceptance import manifest_problems
     from dmm.assemble.mux import probe_duration
 
-    def fake_render(shots, tier, seed, progress=None):
+    def fake_render(shots, tier, seed, progress=None, video_model="auto"):
         clips = []
         for i, shot in enumerate(shots):
             out = paths.sub_dir("clips") / f"{i:02d}.mp4"

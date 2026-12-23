@@ -9,9 +9,11 @@ Station lists are cached in the state dir for ``list_ttl_s`` seconds.
 """
 from __future__ import annotations
 
+import concurrent.futures as cf
 import json
 import math
 import string
+import threading
 import time
 from dataclasses import asdict, dataclass
 from email.utils import parsedate_to_datetime
@@ -54,6 +56,7 @@ class CameraProvider:
     image_prefixes: ClassVar[tuple[str, ...]] = ()
     credit: ClassVar[str] = ""
     bbox: ClassVar[tuple[float, float, float, float]] = (-90, -180, 90, 180)  # lat0, lon0, lat1, lon1
+    drives_on_left: ClassVar[bool] = False
     list_ttl_s: ClassVar[float] = 24 * 3600
     headers: ClassVar[dict] = {}
     timeout_s: ClassVar[float] = 15.0
@@ -66,6 +69,11 @@ class CameraProvider:
     def credit_on(self, day: str) -> str:
         """The credit owed for pictures fetched on a local date (YYYY-MM-DD)."""
         return self.credit
+
+    def history(self, camera_id: str, now: float) -> list[tuple[float | None, str]]:
+        """Older pictures from the same camera, oldest first, as (time taken, address).
+        The time is None where only the picture's own header tells it."""
+        return []
 
     def covers_point(self, lat: float, lon: float, margin_km: float = 0.0) -> bool:
         lat0, lon0, lat1, lon1 = self.bbox
@@ -197,6 +205,18 @@ class Caltrans(CameraProvider):
                                lat=la, lon=lo, image_url=url, view=loc.get("direction") or ""))
         return cams
 
+    def history(self, camera_id, now):
+        """The 12 pictures before the current one, 15 minutes apart, which sit in a
+        "previous" folder beside it."""
+        self._district = int(camera_id[1:].split("-")[0])
+        lat, lon = self.DISTRICTS[self._district]
+        cams = CameraProvider.cameras(self, lat, lon, 0.0, cache_key=f"d{self._district:02d}")
+        url = next((c.image_url for c in cams if c.id == camera_id), "")
+        if not url.endswith(".jpg"):
+            return []
+        folder, name = url[:-4].rsplit("/", 1)
+        return [(None, f"{folder}/previous/{name}-{n}.jpg") for n in range(12, 0, -1)] + [(None, url)]
+
 
 # ---------------------------------------------------------------------------
 # Finland: Fintraffic Digitraffic weather cameras
@@ -228,6 +248,17 @@ class Digitraffic(CameraProvider):
                                    lon=float(g[0]), image_url=f"https://weathercam.digitraffic.fi/{pid}.jpg"))
         return cams
 
+    def history(self, camera_id, now):
+        """The last 24 hours, one picture every 20 minutes (they take one every 10)."""
+        if not camera_id.isalnum():
+            return []
+        data = self.get_json(f"https://tie.digitraffic.fi/api/weathercam/v1/stations/{camera_id[:6]}/history")
+        for preset in data.get("presets") or []:
+            if preset.get("id") == camera_id:
+                rows = [(_iso_to_unix(r.get("lastModified")), r.get("imageUrl") or "") for r in preset.get("history") or []]
+                return sorted(r for r in rows if r[0] and r[1])[::-2][::-1]
+        return []
+
 
 # ---------------------------------------------------------------------------
 # Singapore: LTA traffic images via data.gov.sg
@@ -240,7 +271,10 @@ class DataGovSg(CameraProvider):
     image_prefixes = ("https://images.data.gov.sg/api/traffic-images/",)
     credit = "Traffic images: LTA via data.gov.sg (Singapore Open Data Licence)"
     bbox = (1.15, 103.55, 1.50, 104.15)
+    drives_on_left = True
     list_ttl_s = 60  # image addresses rotate every minute
+    _lock = threading.Lock()
+    _lists: tuple = (None, [])
 
     def fetch_list(self, lat, lon, radius_km):
         data = self.get_json("https://api.data.gov.sg/v1/transport/traffic-images")
@@ -256,6 +290,26 @@ class DataGovSg(CameraProvider):
                                    observed_at=_iso_to_unix(c.get("timestamp"))))
         return cams
 
+    def history(self, camera_id, now):
+        """The last 24 hours, one picture every 30 minutes. One answer lists every
+        camera, so the answers are kept for the next camera of the same report."""
+        with self._lock:
+            if self._lists[0] != now:
+                stamps = [time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - k * 1800 + 8 * 3600))
+                          for k in range(48, -1, -1)]
+                with cf.ThreadPoolExecutor(6) as pool:
+                    self._lists = (now, list(pool.map(self._cameras_at, stamps)))
+            rows = [(_iso_to_unix(c.get("timestamp")), c.get("image") or "") for cams in self._lists[1] for c in cams
+                    if str(c.get("camera_id")) == camera_id]
+        return [r for r in rows if r[0] and r[1].startswith(self.image_prefixes[0])]
+
+    def _cameras_at(self, local: str) -> list:
+        try:
+            data = self.get_json("https://api.data.gov.sg/v1/transport/traffic-images?date_time=" + local)
+        except net.FetchError:
+            return []
+        return [c for item in (data.get("items") or [])[:1] for c in item.get("cameras") or []]
+
 
 # ---------------------------------------------------------------------------
 # United Kingdom: Transport for London JamCams
@@ -268,6 +322,7 @@ class TflJamCams(CameraProvider):
     image_prefixes = ("https://s3-eu-west-1.amazonaws.com/jamcams.tfl.gov.uk/",)
     credit = "Powered by TfL Open Data"
     bbox = (51.25, -0.62, 51.75, 0.35)
+    drives_on_left = True
 
     def fetch_list(self, lat, lon, radius_km):
         data = self.get_json("https://api.tfl.gov.uk/Place/Type/JamCam")
@@ -300,7 +355,7 @@ class Vegagerdin(CameraProvider):
     bbox = (63.2, -24.7, 66.7, -13.3)
 
     def credit_on(self, day: str) -> str:
-        return f"{self.credit}, fetched {day}, motion added"
+        return f"{self.credit}, fetched {day}, picture edited"
 
     def fetch_list(self, lat, lon, radius_km):
         cams = []

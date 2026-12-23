@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import gzip
 import math
+import random
 import re
 import unicodedata
 import urllib.parse
@@ -231,6 +232,18 @@ def locate(text: str, radius_km: float = DEFAULT_RADIUS_KM, allow_online: bool =
         if loc is not None:
             return loc
     raise LocateError(f"no place found for '{text}'; try adding a country, or type coordinates")
+
+
+def random_location(seed: int, radius_km: float = DEFAULT_RADIUS_KM) -> tuple[Location, str]:
+    """The town closest to a random point on Earth, and a line saying how it was
+    picked. Every square kilometre is equally likely, so most points fall in the
+    sea and the pick is often an island or a coast. The same seed gives the same town."""
+    rng = random.Random(int(seed))  # noqa: S311 -- picking a place, not security
+    lat = math.degrees(math.asin(rng.uniform(-1.0, 1.0)))
+    lon = rng.uniform(-180.0, 180.0)
+    town, km = nearest_place(lat, lon)
+    return (_from_place(town, radius_km, "geonames_bundled"),
+            f"Random pick {int(seed)}: {_describe_coords(lat, lon)}. Closest town, {km:,.0f} km away")
 
 
 def _describe_coords(lat: float, lon: float) -> str:

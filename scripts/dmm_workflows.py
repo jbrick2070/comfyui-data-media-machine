@@ -20,6 +20,7 @@ REPO = Path(__file__).resolve().parent.parent
 OUT_DIR = REPO / "example_workflows"
 TIERS = ("16gb", "24gb", "8gb_lite")
 SEED_NAMES = {"seed", "noise_seed"}
+FAST = "fast (no AI)"      # what DMM Render does unless an AI video model is picked
 
 # Per-tier settings.  8gb_lite skips the Qwen rewrite: the 4B model and the
 # video lane do not both fit in 8 GB, and the template narration is complete.
@@ -42,17 +43,18 @@ def load_pack():
     return mod
 
 
-def graph(tier: str, place: str = "Los Angeles, US", seed: int = 0) -> list:
+def graph(tier: str, place: str = "Los Angeles, US", seed: int = 0, video_model: str = FAST) -> list:
     """Nodes as (id, class, {input: value or (src_id, src_slot)}), in run order."""
     s = TIER_SETTINGS[tier]
     return [
-        (1, "DMM_Locate", {"place": place, "radius_km": 50.0, "allow_online_lookup": True}),
+        (1, "DMM_Locate", {"place": place, "radius_km": 50.0, "allow_online_lookup": True,
+                            "random_place": False, "seed": 0}),
         (2, "DMM_Gather", {"location": (1, 0), "deadline_s": 30, "include_flights": True}),
         (3, "DMM_SceneSource", {"bundle": (2, 0), "shots": s["shots"], "use_cameras": True,
                                 "use_satellite": True, "seed": seed, "use_map": True}),
         (4, "DMM_Script", {"bundle": (3, 1), "style": "calm documentary",
                            "llm_rewrite": s["llm_rewrite"], "seed": seed, "shots": (3, 0)}),
-        (5, "DMM_Render", {"shots": (3, 0), "tier": tier, "seed": seed}),
+        (5, "DMM_Render", {"shots": (3, 0), "tier": tier, "seed": seed, "video_model": video_model}),
         (6, "DMM_Voice", {"script": (4, 0), "voice": "af_heart", "speed": 1.0}),
         (7, "DMM_Assemble", {"clips": (5, 0), "voice": (6, 0), "filename": "dmm_report_" + tier,
                              "hud_style": "minimal", "music": "data ambient", "opener": "globe", "flyover_fill": True,
@@ -76,9 +78,9 @@ def _is_widget(spec) -> bool:
     return isinstance(kind, list) or kind in ("INT", "FLOAT", "STRING", "BOOLEAN")
 
 
-def api_prompt(tier: str, place: str = "Los Angeles, US", seed: int = 0) -> dict:
+def api_prompt(tier: str, place: str = "Los Angeles, US", seed: int = 0, video_model: str = FAST) -> dict:
     out = {}
-    for node_id, cls_name, values in graph(tier, place, seed):
+    for node_id, cls_name, values in graph(tier, place, seed, video_model):
         inputs = {}
         for name, value in values.items():
             inputs[name] = [str(value[0]), value[1]] if _is_link(value) else value
@@ -114,7 +116,8 @@ def editor_workflow(tier: str) -> dict:
                     value = (spec[1] if len(spec) > 1 else {}).get("default")
                 widgets.append(value)
                 if name in SEED_NAMES:
-                    widgets.append("fixed")
+                    # A new random place each run, once random_place is on.
+                    widgets.append("randomize" if cls_name == "DMM_Locate" else "fixed")
                 continue
             link_id = None
             if _is_link(value):

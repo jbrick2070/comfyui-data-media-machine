@@ -1,7 +1,9 @@
-"""DMM Render: turn shots (stills + motion prompts) into silent video clips.
+"""DMM Render: turn shots into silent video clips.
 
-Runs the local LTX lane picked by ``tier``. Nothing heavy is imported at module
-scope: torch, ComfyUI and the lane load inside ``execute``.
+By default nothing is generated: films of real pictures and drawings in which
+the day passes. ``video_model`` can hand the camera stills to a local AI video
+model instead. Nothing heavy is imported at module scope: torch, ComfyUI and the
+lane load inside ``execute``.
 """
 from __future__ import annotations
 
@@ -14,10 +16,12 @@ class DMMRender:
     RETURN_NAMES = ("clips",)
     FUNCTION = "execute"
     DESCRIPTION = (
-        "Animates each shot's still into a silent clip on the local LTX video "
-        "model. 16gb and 24gb use LTX 2.5 (two-stage, 1664x960); 8gb_lite uses "
-        "LTX-Video 0.9.8 2B at 512x288. Model files must already be on disk: "
-        "run `python scripts/dmm_provision.py` first."
+        "Turns each shot into a silent clip. fast (no AI) plays real satellite and "
+        "camera pictures as a time-lapse and draws 24 hours of the real town; it "
+        "needs no video model and no GPU. The other choices animate the camera "
+        "stills with AI: auto uses LTX-2.5 (1664x960) on 16gb and 24gb, and "
+        "LTX-Video 0.9.8 2B (768x448) on 8gb_lite. Their files must already be on "
+        "disk: run `python scripts/dmm_provision.py` first."
     )
 
     @classmethod
@@ -27,13 +31,22 @@ class DMMRender:
                 "shots": (contracts.T_SHOTS,),
                 "tier": (list(contracts.TIERS), {"default": contracts.TIER_16GB}),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFF}),
-            }
+            },
+            # Optional and last, so graphs saved before the picker still load.
+            # Such a graph has no value for it and gets the default.
+            "optional": {
+                "video_model": (list(contracts.VIDEO_MODELS), {
+                    "default": contracts.MODEL_FAST,
+                    "tooltip": "What moves the camera pictures. fast (no AI) shows real older pictures from the same "
+                               "camera. auto picks the AI model for the tier.",
+                }),
+            },
         }
 
-    def execute(self, shots, tier, seed):
+    def execute(self, shots, tier, seed, video_model=contracts.MODEL_FAST):
         from .._video.render import render_shots
         from ..stagelog import stage
 
         with stage("render_" + tier):
-            clips = render_shots(list(shots or []), tier, int(seed))
+            clips = render_shots(list(shots or []), tier, int(seed), video_model=video_model)
         return (clips,)

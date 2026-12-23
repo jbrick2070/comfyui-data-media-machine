@@ -1,5 +1,5 @@
 # Copied from ComfyUI-OldTimeRadio nodes/_otr_video_engines/eng_ltx_8gb.py at OTR commit b6d272690984006dfaf44fa4ed09083434b81ee1 (2026-12-19).
-# Changes for DMM: silent lane only; the prequalification consent act, env recipe/filename/dir overrides, session identity, still plan, roles, prompt composer and registry are removed (the frozen V5 recipe always binds); imports point at dmm._shared; missing-weight errors name scripts/dmm_provision.py.
+# Changes for DMM: silent lane only; the prequalification consent act, env recipe/filename/dir overrides, session identity, still plan, roles, prompt composer and registry are removed (the frozen recipe always binds); recipe V6, its canvas and its closing guide are DMM's own; imports point at dmm._shared; missing-weight errors name scripts/dmm_provision.py.
 """LTX-Video 0.9.8 distilled 2B image->video lane (DMM's 8 GB LITE tier) -- in-process.
 
 It animates a still on the OFFICIAL LTX-Video **0.9.8 distilled 2B** all-in-one
@@ -17,10 +17,12 @@ The graph (discovery-verified):
   CLIPLoader(t5xxl_fp16, type=ltxv, device=default; cpu on Apple) -> CLIPTextEncode x2 (pos/neg)
   ModelSamplingLTXV(max_shift, base_shift) -> MODEL
   LTXVImgToVideo(pos,neg,vae,image,w,h,length,strength) -> pos,neg,latent
+  LTXVAddGuide(the same still on the last frame, end_guide) -> pos,neg,latent
   LTXVConditioning(frame_rate) -> pos,neg
   LTXVScheduler(steps,shift,stretch,terminal,latent) -> SIGMAS
   KSamplerSelect(euler) -> SAMPLER
   SamplerCustom(model,cfg,pos,neg,sampler,sigmas,latent) -> LATENT
+  LTXVCropGuides -> LATENT without the guide's extra frames
   VAEDecodeTiled -> IMAGE
 
 Single-pass, NO upscaler. SILENT output, proved by ffprobe. Length is LTX's
@@ -29,7 +31,7 @@ and the surplus is TRIMMED in real frames. An ask past 161 is REFUSED before
 anything is staged; a short render is never padded back up.
 
 The recipe is FROZEN in code as ``LTX8_RECIPE`` (a versioned, measured dict --
-v5). No environment variable changes it. Models load by their fixed file names
+v6). No environment variable changes it. Models load by their fixed file names
 through stock ComfyUI loaders; nodes never download -- a missing file is a
 named refusal that points at ``python scripts/dmm_provision.py``.
 
@@ -89,7 +91,7 @@ _LTX8_DEFAULT_NEGATIVE = (
 #: leave the recipe invisible to every consumer that matters -- an unowned
 #: ledger field in all but name. It is also `cfg.recipe` in `session_identity`,
 #: so a version bump moves the identity for free.
-RECIPE_LTX8_I2V = "ltx098_distilled_2b_i2v_single_pass_v5"
+RECIPE_LTX8_I2V = "ltx098_distilled_2b_i2v_single_pass_v6"
 
 #: THE FROZEN ltx_8gb RECIPE (B6, 2026-07-27): one versioned dict per recipe,
 #: and ``LTX8_RECIPE`` below names the active one.
@@ -271,7 +273,7 @@ _SCHEDULES = (_SCHEDULE_LTXV_SCHEDULER, _SCHEDULE_DISTILLED)
 LTX8_RECIPE_V4 = dict(LTX8_RECIPE_V3, schedule=_SCHEDULE_DISTILLED,
                       img_compression=38, vae_temporal=64)
 
-#: THE ACTIVE ltx_8gb RECIPE, v5 -- 2026-09-28: v3's sampling with v4's
+#: RECIPE v5 -- 2026-09-28: v3's sampling with v4's
 #: decode tile. v4's two canonical sampling changes were MEASURED, and both
 #: hurt this lane.
 #:
@@ -308,11 +310,31 @@ LTX8_RECIPE_V4 = dict(LTX8_RECIPE_V3, schedule=_SCHEDULE_DISTILLED,
 LTX8_RECIPE_V5 = dict(LTX8_RECIPE_V4, schedule=_SCHEDULE_LTXV_SCHEDULER,
                       img_compression=0)
 
+#: THE ACTIVE ltx_8gb RECIPE, v6 -- 2026-12-22, for DMM's live camera stills.
+#:
+#: At 512x288 cars had too few pixels and melted into streaks. Measured on the
+#: 8 GB RTX 4060 with stills from Helsinki, London and Los Angeles, 97 frames:
+#:
+#:   * CANVAS 768x448 and a prompt that asks for a few slow, solid cars
+#:     (``CAMERA_MOTION``): the cars keep their shape. 1024x576 also does, but
+#:     adds buildings to the skyline that the camera never saw.
+#:   * ``end_guide`` 0.3: the same still lightly guides the last frame too.
+#:     Without it 28% and 40% of two Helsinki skylines had clearly changed by
+#:     the end; with it 5% or less of every one. At 0.5 a busy Los Angeles
+#:     freeway froze, and at 1.0 every shot did.
+#:
+#: 20 to 30 s a shot; the card peaked at 7,327 of 8,188 MiB.
+LTX8_RECIPE_V6 = dict(LTX8_RECIPE_V5, end_guide=0.3)
+
 #: THE ONE NAME EVERY CONSUMER READS. Bumping a recipe is repointing this and
 #: the version inside `RECIPE_LTX8_I2V` -- never editing a versioned dict in
 #: place. Kept as a separate binding so the older versioned dicts stay
 #: readable as history.
-LTX8_RECIPE = LTX8_RECIPE_V5
+LTX8_RECIPE = LTX8_RECIPE_V6
+
+#: Added to every prompt here: this lane only ever animates live camera stills.
+CAMERA_MOTION = ("A few cars drive slowly along the road at a steady speed, and each car keeps its solid shape. "
+                 "Everything else in the picture stays exactly as it is. Sharp, realistic, natural footage.")
 
 
 _FALSY = ("0", "false", "no", "off")
@@ -350,7 +372,11 @@ class Ltx8gbEngine(_WS.WanInitImageMixin, _MC.MotionEngineBase):
     name = "ltx_8gb"
     family = "image_to_video"
     render_aspect = "wide"
-    render_canvas = (512, 288)
+    render_canvas = (768, 448)
+    #: Compare every clip with its still (:mod:`dmm._video.faithful`). A clip that
+    #: fails is not made again: on a full daytime freeway a guide of 0.4 split a
+    #: truck in two, and 0.5 froze the traffic around one car driving backwards.
+    check_scene = True
     frame_contract = FrameContract(
         min_frames=_LTX8_MIN_FRAMES,
         max_frames=_LTX8_MAX_FRAMES_DEFAULT,
@@ -402,9 +428,7 @@ class Ltx8gbEngine(_WS.WanInitImageMixin, _MC.MotionEngineBase):
     def _compose_positive(self, request) -> str:
         get = request.get if isinstance(request, dict) else (
             lambda k, d=None: getattr(request, k, d))
-        return get("text_prompt") or (
-            "a live view of the place in natural motion, light shifting, "
-            "people and traffic moving through the scene")
+        return "%s %s" % (get("text_prompt") or "A live view from a fixed public camera.", CAMERA_MOTION)
 
     def _negative_for(self, shot_negative):
         return shot_negative or self._negative_prompt()
@@ -429,6 +453,7 @@ class Ltx8gbEngine(_WS.WanInitImageMixin, _MC.MotionEngineBase):
             "sampler": LTX8_RECIPE["sampler"],
             "schedule": LTX8_RECIPE["schedule"],
             "img_compression": self._img_compression(),
+            "end_guide": LTX8_RECIPE["end_guide"],
         }
 
     def _missing(self, what, token, sub):
@@ -494,17 +519,19 @@ class Ltx8gbEngine(_WS.WanInitImageMixin, _MC.MotionEngineBase):
             **preprocess,
             "modelsampling": ("ModelSamplingLTXV",),
             "img2vid": ("LTXVImgToVideo",),
+            "endguide": ("LTXVAddGuide",),
             "cond": ("LTXVConditioning",),
             "sched": ("LTXVScheduler",),
             "sampler": ("KSamplerSelect",),
             "sample": ("SamplerCustom",),
+            "cropguide": ("LTXVCropGuides",),
             "decode": decode_cls,
         }
 
     def _decode_inputs(self, W):
         """VAEDecode inputs; the tiled path adds the schema-verified tile/temporal
         knobs from the frozen recipe. All grounded vs the discovery /object_info."""
-        base = {"samples": W("sample", 0), "vae": W("ckpt", 2)}
+        base = {"samples": W("cropguide", 2), "vae": W("ckpt", 2)}
         if not self._tiled_vae():
             return base
         # The frozen geometry, env-overridable ONLY under the consent act, and
@@ -556,6 +583,7 @@ class Ltx8gbEngine(_WS.WanInitImageMixin, _MC.MotionEngineBase):
         # a local variable here would make that override impossible.
         positive = self._compose_positive(request)
         negative = self._negative_for(get("negative_prompt"))
+        still = W("preprocess", 0) if cfg["img_compression"] > 0 else W("loadimage", 0)
         graph = {
             "ckpt": {"class": "ckpt", "inputs": {"ckpt_name": self._ckpt_name()}},
             "clip": {"class": "clip",
@@ -573,15 +601,17 @@ class Ltx8gbEngine(_WS.WanInitImageMixin, _MC.MotionEngineBase):
             "img2vid": {"class": "img2vid",
                         "inputs": {"positive": W("pos", 0), "negative": W("neg", 0),
                                    "vae": W("ckpt", 2),
-                                   "image": (W("preprocess", 0)
-                                             if cfg["img_compression"] > 0
-                                             else W("loadimage", 0)),
+                                   "image": still,
                                    "width": int(width), "height": int(height),
                                    "length": int(length), "batch_size": 1,
                                    "strength": 1.0}},
+            "endguide": {"class": "endguide",
+                         "inputs": {"positive": W("img2vid", 0), "negative": W("img2vid", 1),
+                                    "vae": W("ckpt", 2), "latent": W("img2vid", 2), "image": still,
+                                    "frame_idx": -1, "strength": cfg["end_guide"]}},
             "cond": {"class": "cond",
-                     "inputs": {"positive": W("img2vid", 0),
-                                "negative": W("img2vid", 1),
+                     "inputs": {"positive": W("endguide", 0),
+                                "negative": W("endguide", 1),
                                 "frame_rate": float(self.target_fps)}},
             "sched": {"class": "sched",
                       "inputs": {"steps": cfg["steps"], "max_shift": cfg["max_shift"],
@@ -596,7 +626,10 @@ class Ltx8gbEngine(_WS.WanInitImageMixin, _MC.MotionEngineBase):
                                   "cfg": cfg["cfg"], "positive": W("cond", 0),
                                   "negative": W("cond", 1), "sampler": W("sampler", 0),
                                   "sigmas": W("sched", 0),
-                                  "latent_image": W("img2vid", 2)}},
+                                  "latent_image": W("endguide", 2)}},
+            "cropguide": {"class": "cropguide",
+                          "inputs": {"positive": W("endguide", 0), "negative": W("endguide", 1),
+                                     "latent": W("sample", 0)}},
             "decode": {"class": "decode", "inputs": self._decode_inputs(W)},
         }
         # LTXVPreprocess gives the still a video frame's compression before it

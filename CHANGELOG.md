@@ -6,18 +6,57 @@ A rebuild of Data Media Machine. Any place on Earth, not only Los Angeles.
 
 * Place lookup from a bundled GeoNames table, with Open-Meteo geocoding as a
   fallback; `lat, lon` works everywhere, including at sea.
-* Ten free data providers in seven lanes, fetched in parallel under a hard
+* DMM Locate can pick a random place: any point on Earth, then the closest
+  town. The same seed gives the same town.
+* Eleven free data providers in eight lanes, fetched in parallel under a hard
   deadline; a failed lane is left out, never invented.
 * Live cameras from Caltrans, Digitraffic, data.gov.sg, TfL, Iceland's road
   administration and the City of Austin, with frame
   health checks. NASA GIBS satellite wide shots and drawn scenes fill the gaps,
   always labelled on screen.
+* Fast by default: no AI video, no video model to download, and no GPU needed
+  for the pictures. DMM Render's `video_model` starts on `fast (no AI)`; the AI
+  models are still there to pick. Graphs saved before the picker get it too.
+* Time passes in every shot. The satellite view is a film: the last 24 hours in
+  10-minute pictures over the Americas and the eastern Pacific, one picture a day
+  elsewhere. Cameras in Finland, California and Singapore show their own older
+  pictures as a time-lapse. Other cameras show their live still over the drawn
+  town. Drawn shots run through the last 24 hours with the real sun and the
+  hourly weather. The clock on screen runs with the pictures.
+* Drawing is shared between up to eight processes, so the globe opener takes
+  about 4 seconds instead of 26.
+* The script gives the temperature range of the last 24 hours.
+* The turning globe no longer paints a wedge of open ocean as land for a few
+  frames on the way to places such as the South Pacific islands.
+* Single bad points in the open height data no longer draw needles on the
+  horizon.
 * Every report opens on the same globe, which turns and zooms down to a pin on
   the place, with the real day and night sides.
 * Drawn scenes use the real streets, buildings, water and hills from open map
   data, with the real sun position and weather, almost anywhere on Earth.
 * When the narration outlasts the shots, a flyover tours the real buildings and
   names the sights on the map, changing view about every nine seconds; before, the last frame froze.
+* Satellite pictures and drawn scenes never go to a video model, which had put
+  land, houses, faces and storm clouds into them. Only camera shots can, and it
+  is no longer asked for people, which it had put on a motorway.
+* Camera shots tell the video model which side of the road comes toward the
+  camera, for countries that drive on the right and on the left; it had sent
+  cars the wrong way up a motorway.
+* Outside a time-lapse, the time on screen and in the narration is when the data
+  was gathered, all the way through a report.
+* Where there is no map to fly over, such as open sea, a wide satellite film or a
+  moving sky and sea covers the rest of the narration.
+* `8gb_lite` camera shots: cars keep their shape instead of melting into
+  streaks. The picture is now 768x448, up from 512x288. Each clip is compared
+  with the camera picture: if the scene changed, or nothing moves, the shot is a
+  plain slow zoom of the real picture instead.
+* The `video_model` picker also offers LTX-2.5 and the smaller LTX-Video 2B;
+  `auto` picks the AI model for the tier.
+* A camera shot that is only zoomed now says "slow zoom" on screen instead of
+  "motion generated".
+* Qwen3.5-4B now runs on 8 GB cards, through ComfyUI's own loader.
+* The seed on DMM Script now reaches Qwen, so the same facts and seed give the
+  same narration; the rewrite had drawn a random seed every time.
 * Camera labels now say the motion is generated, and shots favour different
   camera spots over several views from one pole.
 * On-screen text uses Noto Sans, so names like Reykjavík are spelled right.
@@ -32,7 +71,9 @@ A rebuild of Data Media Machine. Any place on Earth, not only Los Angeles.
 * ffmpeg assembly with burned-in labels and credits, an audio and video length
   check, and a manifest without absolute paths.
 * `scripts/dmm_provision.py` fetches every model, pinned by revision and
-  SHA-256. The nodes never download anything.
+  SHA-256. The nodes never download anything. It finds models you already have
+  in any folder ComfyUI is set up to use, and the nodes and the script both look
+  in every usual Hugging Face cache folder.
 * Example workflows per tier, a per-stage timing and VRAM log, and a GPU soak
   script.
 

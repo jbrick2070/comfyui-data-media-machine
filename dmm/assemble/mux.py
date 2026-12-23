@@ -87,6 +87,34 @@ def _run(argv: list, step: str) -> None:
         raise AssembleError("%s: ffmpeg failed: %s" % (step, paths.redact(tail)))
 
 
+def _run_fed(argv: list, chunks, step: str) -> None:
+    """Run ffmpeg with ``chunks`` of raw pixels written to its stdin."""
+    import tempfile
+
+    from .._shared import proc as dmm_proc
+
+    with tempfile.TemporaryFile() as errors:
+        child = dmm_proc.popen(argv, stdin=dmm_proc.PIPE, stdout=dmm_proc.DEVNULL, stderr=errors)
+        try:
+            for chunk in chunks:
+                try:
+                    child.stdin.write(chunk)
+                except OSError:              # ffmpeg stopped reading: report why below
+                    break
+            try:
+                child.stdin.close()
+            except OSError:
+                pass
+            code = child.wait(timeout=600)
+        except BaseException:
+            child.kill()
+            child.wait()
+            raise
+        if code != 0:
+            errors.seek(0)
+            raise AssembleError("%s failed: %s" % (step, paths.redact(errors.read()[-400:].decode("utf-8", "replace"))))
+
+
 def probe_duration(path, stream: str) -> float:
     """Seconds of the first ``stream`` (``v:0`` / ``a:0``); the container
     duration when the stream has none; -1.0 when nothing could measure it."""

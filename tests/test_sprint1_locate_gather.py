@@ -39,6 +39,27 @@ def test_locate_coordinates_near_city_and_at_sea():
     assert sea["source"] == "coordinates"
 
 
+def test_random_place_is_the_closest_town_and_repeats_with_its_seed():
+    picks = [geo.random_location(seed) for seed in range(40)]
+    assert picks == [geo.random_location(seed) for seed in range(40)]
+    assert len({loc["name"] for loc, _ in picks}) > 25
+    assert any(loc["lat"] < 0 for loc, _ in picks) and any(loc["lat"] > 0 for loc, _ in picks)
+    for loc, line in picks[:8]:
+        lat, lon = geo.parse_coordinates(line.split(": ")[1].split(". ")[0])
+        km = geo.haversine_km(lat, lon, loc["lat"], loc["lon"])
+        assert km <= 1 + min(geo.haversine_km(lat, lon, p.lat, p.lon) for p in geo.places())
+        assert f"{km:,.0f} km away" in line or abs(km - round(km)) > 0.4
+
+
+def test_locate_node_shows_the_random_pick_and_old_graphs_still_run():
+    from dmm.nodes.locate_gather import DMMLocate
+
+    loc, text = DMMLocate().run("Helsinki, FI", 50.0, False, random_place=True, seed=7)
+    assert loc == geo.random_location(7, 50.0)[0] and loc["source"] == "geonames_bundled"
+    assert text.startswith("Random pick 7: ") and "km away: " + loc["name"] in text
+    assert DMMLocate().run("Helsinki, FI", 50.0, False)[0]["name"] == "Helsinki"
+
+
 def test_locate_rejects_bad_input():
     with pytest.raises(geo.LocateError):
         geo.locate("", allow_online=False)

@@ -1,0 +1,182 @@
+"""Time-lapse films from real pictures: satellite views and roadside cameras.
+
+Each picture keeps the time it was taken, and the overlay shows that time while
+the picture is up. Where pictures are far apart, one dissolves into the next;
+no picture is altered otherwise, apart from a marker on the satellite views.
+"""
+from __future__ import annotations
+
+import concurrent.futures as cf
+import io
+import math
+import time
+from pathlib import Path
+
+from . import net, paths
+from .contracts import CAMERA_FILM_LABEL, SATELLITE_LABEL
+from .geo import haversine_km
+from .providers.cameras import CAMERA_PROVIDERS, GIBS_HOSTS, GIBS_LAYERS, gibs_url
+
+FPS = 25.0
+#: About how long a film runs, and the longest one picture stays up.
+FILM_S, LONGEST_SHOW = 11.5, 24     # seconds, video frames
+DAY_S = 86400.0
+#: NASA's 10-minute colour pictures: layer prefix -> longitude under the satellite.
+GOES = {"GOES-East": -75.2, "GOES-West": -137.2}
+#: Beyond this angle from the point under the satellite the view is too slanted.
+GOES_REACH_DEG = 62.0
+GOES_STEPS, GOES_LAG_S = 144, 7200
+GEOCOLOR_CREDIT = "GeoColor: CIRA / NOAA"
+DAYS = 10
+HALF_KM, WIDE_HALF_KM, DAILY_HALF_KM = 520.0, 1700.0, 300.0
+#: Asked from NASA at this size: finer than the satellites see at these widths.
+ASK = (1280, 736)
+#: A camera film needs this many different pictures.
+FEWEST_CAMERA = 8
+
+
+class NoFilm(RuntimeError):
+    """There are not enough pictures for a film; the message says why."""
+
+
+def _fetch(urls: list, hosts: tuple, headers: dict | None = None, workers: int = 12) -> list:
+    """Every response, in order; None where a picture could not be had."""
+    def one(url):
+        try:
+            return net.fetch(url, allowed_hosts=hosts, timeout=25, max_bytes=6 * 1024 * 1024, headers=headers)
+        except net.FetchError:
+            return None
+
+    with cf.ThreadPoolExecutor(workers, thread_name_prefix="dmm-film") as pool:
+        return list(pool.map(one, urls))
+
+
+def _picture(body: bytes):
+    """A decoded picture, or None when it is broken, empty or one flat colour."""
+    import numpy as np
+    from PIL import Image
+
+    try:
+        img = Image.open(io.BytesIO(body)).convert("RGB")
+    except (OSError, ValueError):
+        return None
+    small = np.asarray(img.resize((64, 36)).convert("L"), float)
+    return img if small.max() >= 30 and small.std() >= 3 else None
+
+
+def write_film(pictures: list, size: tuple[int, int], out: Path, prepare=None, seconds: float = FILM_S) -> dict:
+    """Join ``(time, image bytes)`` rows into a silent clip of at least ``seconds``,
+    unless there are too few pictures; returns the film record."""
+    from PIL import Image
+
+    from .globe import _write_clip
+    from .scene import _fit
+
+    show = max(2, min(LONGEST_SHOW, math.ceil(seconds * FPS / len(pictures))))
+    fade = show // 2 if show >= 4 else 0
+
+    def frames():
+        last = None
+        for _t, body in pictures:
+            with Image.open(io.BytesIO(body)) as src:
+                now = _fit(src.convert("RGB"), *size)
+            if prepare:
+                now = prepare(now)
+            for k in range(show):
+                yield Image.blend(last, now, (k + 1) / (fade + 1)) if last is not None and k < fade else now
+            last = now
+
+    count = _write_clip(frames(), size, FPS, 1, out)
+    return {"clip": paths.to_rel(out), "frames": count, "fps": FPS, "times": [float(t) for t, _ in pictures],
+            "show": show, "clock": "minute"}
+
+
+# ---------------- satellites ----------------
+def goes_for(lat: float, lon: float) -> str | None:
+    """The 10-minute satellite that sees a place well, or None (Europe, Africa, most of Asia)."""
+    best = min((haversine_km(lat, lon, 0.0, lon0) / 111.2, name) for name, lon0 in GOES.items())
+    return best[1] if best[0] < GOES_REACH_DEG else None
+
+
+def _marker(name: str):
+    """Puts a ring and the name on the middle of the picture, where the place is."""
+    from PIL import ImageDraw
+
+    from .hud import _font
+
+    def draw(img):
+        d, s = ImageDraw.Draw(img), img.height / 960
+        x, y, r, line = img.width / 2, img.height / 2, 9 * s, max(1, round(3 * s))
+        d.ellipse([x - r - line, y - r - line, x + r + line, y + r + line], outline=(0, 0, 0), width=3 * line)
+        d.ellipse([x - r, y - r, x + r, y + r], outline=(255, 220, 120), width=line)
+        d.text((x + 16 * s, y - 16 * s), name, font=_font(max(10, int(26 * s))), fill=(255, 255, 255),
+               stroke_width=max(1, round(2 * s)), stroke_fill=(0, 0, 0))
+        return img
+
+    return draw
+
+
+def satellite_day(loc: dict, now: float, size: tuple[int, int], out: Path, half_km: float = HALF_KM,
+                  seconds: float = FILM_S) -> tuple[dict, str, object]:
+    """24 hours in 10-minute pictures: (film, label, last picture). Raises NoFilm."""
+    layer = goes_for(loc["lat"], loc["lon"])
+    if layer is None:
+        raise NoFilm("no 10-minute satellite covers this place")
+    end = int((now - GOES_LAG_S) // 600) * 600       # the newest pictures arrive late
+    stamps = [end - (GOES_STEPS - 1 - k) * 600 for k in range(GOES_STEPS)]
+    urls = [gibs_url(loc["lat"], loc["lon"], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t)), half_km=half_km,
+                     width=ASK[0], height=ASK[1], layer=layer + "_ABI_GeoColor") for t in stamps]
+    got = [(t, r.body) for t, r in zip(stamps, _fetch(urls, GIBS_HOSTS)) if r is not None and _picture(r.body)]
+    if len(got) < GOES_STEPS // 2:
+        raise NoFilm("only %d of %d %s pictures arrived" % (len(got), GOES_STEPS, layer))
+    film = write_film(got, size, out, _marker(loc["name"]), seconds)
+    return film, f"{SATELLITE_LABEL}, {layer}, 24 hours (city lights are a fixed map)", _picture(got[-1][1])
+
+
+def satellite_days(loc: dict, now: float, size: tuple[int, int], out: Path) -> tuple[dict, str, object]:
+    """One picture a day for the last days, anywhere with daylight: like satellite_day."""
+    today = math.floor(now / DAY_S)
+    stamps = [(today - DAYS + k) * DAY_S + DAY_S / 2 for k in range(DAYS)]      # ends yesterday
+    got: list = []
+    for layer in GIBS_LAYERS:
+        urls = [gibs_url(loc["lat"], loc["lon"], time.strftime("%Y-%m-%d", time.gmtime(t)), half_km=DAILY_HALF_KM,
+                         width=ASK[0], height=ASK[1], layer=layer) for t in stamps]
+        got = [(t, r.body) for t, r in zip(stamps, _fetch(urls, GIBS_HOSTS)) if r is not None and _picture(r.body)]
+        if len(got) >= DAYS // 2:
+            break
+    else:
+        raise NoFilm("only %d of %d daily satellite pictures show anything" % (len(got), DAYS))
+    film = dict(write_film(got, size, out, _marker(loc["name"])), clock="day")
+    return film, f"{SATELLITE_LABEL}, one picture a day, {len(got)} days", _picture(got[-1][1])
+
+
+# ---------------- cameras ----------------
+def camera_film(camera: dict, now: float, zone, size: tuple[int, int], out: Path) -> tuple[dict, str]:
+    """The camera's own older pictures as a film: (film, label). Raises NoFilm."""
+    from datetime import datetime
+    from email.utils import parsedate_to_datetime
+
+    prov = CAMERA_PROVIDERS[camera["provider"]]
+    older = prov.history(camera["id"], now)
+    if not older:
+        raise NoFilm(f"{prov.name} keeps no older pictures")
+    for _t, url in older:
+        prov.check_image_url(url)
+    rows: dict[float, bytes] = {}
+    for (t, _url), resp in zip(older, _fetch([u for _, u in older], prov.hosts, dict(prov.headers), workers=6)):
+        if resp is None:
+            continue
+        if t is None:
+            try:
+                t = parsedate_to_datetime(resp.headers.get("Last-Modified") or "").timestamp()
+            except (TypeError, ValueError):
+                continue
+        if now - 25 * 3600 <= t <= now + 600 and resp.body not in rows.values() and _picture(resp.body):
+            rows[t] = resp.body
+    if len(rows) < FEWEST_CAMERA:
+        raise NoFilm("only %d different pictures from %s" % (len(rows), prov.name))
+    got = sorted(rows.items())
+    film = write_film(got, size, out)
+    first, last = (datetime.fromtimestamp(t, zone).strftime("%H:%M") for t in (got[0][0], got[-1][0]))
+    span = "24 hours" if got[-1][0] - got[0][0] > 20 * 3600 else f"{first} to {last}"
+    return film, f"{CAMERA_FILM_LABEL} {camera['name']}, {prov.name}, {span}"

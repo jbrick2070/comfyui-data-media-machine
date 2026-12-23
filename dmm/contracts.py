@@ -32,15 +32,39 @@ SourceKind = Literal["camera", "satellite", "synthetic", "map"]
 #: Burned onto every shot that is not a live camera frame. Cannot be turned off.
 SYNTHETIC_LABEL = "No live view nearby, scene drawn from data"
 SATELLITE_LABEL = "Satellite view, NASA GIBS"
+#: The same for a day drawn hour by hour, with and without a map of the place.
+DAY_MAP_LABEL = "24 hours drawn from map, sun and weather data, not a live view"
+DAY_SKY_LABEL = "24 hours drawn from sun and weather data, not a live view"
+SYNTHETIC_LABELS = (SYNTHETIC_LABEL, DAY_MAP_LABEL, DAY_SKY_LABEL)
 #: Starts the label of every camera shot: the picture is real, its movement is not.
 CAMERA_LABEL = "Live camera still, motion generated:"
+#: The same for a camera shot that is only zoomed: nothing in it was generated.
+CAMERA_ZOOM_LABEL = "Live camera still, slow zoom:"
+#: Real pictures from one camera, played in order.
+CAMERA_FILM_LABEL = "Real camera pictures, time-lapse:"
+#: One live still, whole and unmoved, over the drawn town.
+CAMERA_INSET_LABEL = "Live camera still on a drawn map:"
+CAMERA_LABELS = (CAMERA_LABEL, CAMERA_ZOOM_LABEL, CAMERA_FILM_LABEL, CAMERA_INSET_LABEL)
 MAP_LABEL = "Animated map drawn from open data, not a live view"
+
+# ---- what moves the picture ----
+MOVE_MODEL = "model"  # the video model animates the still
+MOVE_FILM = "film"    # real pictures of one view, played in order
+MOVE_DRAW = "draw"    # a drawing in which the day passes
+MOVE_ZOOM = "zoom"    # a plain camera move over the still, when nothing else is possible
 
 # ---- VRAM tiers ----
 TIER_16GB = "16gb"
 TIER_24GB = "24gb"
 TIER_8GB_LITE = "8gb_lite"
 TIERS = (TIER_16GB, TIER_24GB, TIER_8GB_LITE)
+
+# ---- what moves the camera pictures ----
+MODEL_FAST = "fast (no AI)"  # older pictures from the same camera, or the still on a drawn map
+MODEL_AUTO = "auto"  # LTX-2.5 on 16gb and 24gb, LTX-Video 2B on 8gb_lite
+MODEL_LTX25 = "LTX-2.5"
+MODEL_LTX_2B = "LTX-Video 2B"
+VIDEO_MODELS = (MODEL_FAST, MODEL_AUTO, MODEL_LTX25, MODEL_LTX_2B)
 
 
 class Location(TypedDict):
@@ -55,7 +79,7 @@ class Location(TypedDict):
 
 
 class Lane(TypedDict):
-    lane: str            # "weather", "air", "marine", "quakes", "alerts", "hazards", "flights", "metar"
+    lane: str            # "weather", "hours", "air", "marine", "quakes", "alerts", "hazards", "flights"
     status: LaneStatus
     source: str          # provider id, e.g. "open_meteo"
     fetched_at: float    # unix seconds when we fetched
@@ -79,7 +103,10 @@ class Shot(TypedDict):
     still_path: str          # path RELATIVE to the DMM state dir
     label: str               # on-screen label; required for satellite and synthetic
     camera: dict             # {"provider", "id", "name", "distance_km", "observed_at"} or {}
-    prompt: str              # motion prompt for the video model
+    prompt: str              # motion prompt for the video model, "" for every other shot
+    motion: str              # MOVE_MODEL, MOVE_FILM, MOVE_DRAW or MOVE_ZOOM
+    film: dict               # MOVE_FILM: {"clip" (relative path), "frames", "fps", "times", "show", "clock"}
+    drawing: dict            # MOVE_DRAW and camera shots: a job for dmm.day, without its size and count
     frames: int              # legal clip length from the frame contract
 
 
@@ -105,3 +132,4 @@ class Clip(TypedDict):
     label: str
     seconds_to_render: float
     peak_vram_gib: float     # 0.0 when not measured (CPU or test)
+    film: dict               # when time passes in the clip: {"times", "show", "clock"}, else absent

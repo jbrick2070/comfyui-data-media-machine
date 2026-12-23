@@ -8,6 +8,7 @@ never reach the output without it.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -38,6 +39,20 @@ def _units(country: str) -> tuple[str, str]:
     from .distill import _units as distill_units
 
     return distill_units(country)
+
+
+def _lines_at(bundle: dict, t: float, clock: str) -> tuple[str, str]:
+    """The top line and data strip for a moment inside a film. A picture that
+    stands for a whole day gets its date only."""
+    if clock == "day":
+        when = datetime.fromtimestamp(t, timezone.utc)
+        return f"{bundle['location']['name']}  |  {when:%a %d %b}", ""
+    from . import day
+
+    hours = ((bundle.get("lanes") or {}).get("hours") or {}).get("data")
+    known = day.covers(hours, t, t)
+    lanes = {"weather": {"status": "live", "data": day.weather_at(hours, t)}} if known else {}
+    return data_lines({"location": bundle["location"], "lanes": lanes}, t)
 
 
 def data_lines(bundle: dict, now: float) -> tuple[str, str]:
@@ -118,20 +133,22 @@ def overlay_image(size: tuple[int, int], label: str, top: str = "", strip: str =
 def burn_overlays(clips: list[Clip], bundle: dict | None = None, now: float | None = None,
                   style: str = "minimal") -> list[Clip]:
     """Return new Clip records whose MP4s carry the overlay. Every clip gets
-    its label; data and credits need a Bundle."""
+    its label; data and credits need a Bundle. The clock shows when the data was
+    gathered, not when the video was put together; in a film it runs with the
+    pictures."""
     import time
 
-    from .assemble.mux import _ffmpeg, _run, _video_size
+    from .assemble.mux import _ffmpeg, _run, _run_fed, _video_size
 
     if style not in STYLES:
         style = "minimal"
-    now = time.time() if now is None else now
+    now = now or (bundle or {}).get("created_at") or time.time()
     top, strip = data_lines(bundle, now) if bundle else ("", "")
     credits = " · ".join(bundle.get("credits", [])) if bundle else ""
     ff = _ffmpeg()
     out_dir = paths.sub_dir("clips_hud")
-    result: list[Clip] = []
-    for i, clip in enumerate(clips):
+
+    def finish(i: int, clip: Clip) -> Clip:
         if clip["source_kind"] != SRC_CAMERA and not clip.get("label"):
             raise ValueError(f"clip {clip['shot_id']} is not a camera shot and has no label")
         src = paths.from_rel(clip["mp4_path"])
@@ -139,15 +156,28 @@ def burn_overlays(clips: list[Clip], bundle: dict | None = None, now: float | No
         png = out_dir / f"{Path(src).stem}_hud.png"
         last = i == len(clips) - 1
         opener = clip["shot_id"] == "opener"      # it carries its own title
-        overlay_image(size, clip.get("label", ""), "" if opener else top, "" if opener else strip, credits if last else "", style).save(png)
+        label, owed, film = clip.get("label", ""), credits if last else "", clip.get("film")
         dst = out_dir / f"{Path(src).stem}_hud.mp4"
-        _run([ff, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-i", str(png),
-              "-filter_complex", "[0:v][1:v]overlay=0:0:format=auto,format=yuv420p",
-              "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17",
-              "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-              "-movflags", "+faststart", str(dst)], "overlay")
+
+        def burn(overlay: list) -> list:
+            return [ff, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), *overlay,
+                    "-filter_complex", "[0:v][1:v]overlay=0:0:format=auto,format=yuv420p",
+                    "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17",
+                    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                    "-movflags", "+faststart", str(dst)]
+
+        if film and bundle:
+            rate = "%.6f" % (float(clip["fps"]) / film["show"])
+            _run_fed(burn(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", "%dx%d" % tuple(size), "-r", rate, "-i", "-"]),
+                     (overlay_image(size, label, *_lines_at(bundle, t, film["clock"]), owed, style).tobytes()
+                      for t in film["times"]), "overlay")
+        else:
+            overlay_image(size, label, "" if opener else top, "" if opener else strip, owed, style).save(png)
+            _run(burn(["-i", str(png)]), "overlay")
         new = dict(clip)
         new["mp4_path"] = paths.to_rel(dst)
         new["label_burned"] = True
-        result.append(new)  # type: ignore[arg-type]
-    return result
+        return new  # type: ignore[return-value]
+
+    with ThreadPoolExecutor(3) as pool:
+        return list(pool.map(finish, range(len(clips)), clips))

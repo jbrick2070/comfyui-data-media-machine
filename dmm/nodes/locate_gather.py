@@ -1,11 +1,26 @@
 """DMM_Locate and DMM_Gather: the first two stages of a report."""
 from __future__ import annotations
 
+import logging
 import time
 
 from ..contracts import T_BUNDLE, T_LOCATION, T_SHOTS
 
 CATEGORY = "DataMediaMachine"
+log = logging.getLogger("dmm.locate")
+
+
+def _show_on_node(text: str, node_id) -> None:
+    """Show the chosen place on the node itself. Only a display: outside ComfyUI
+    there is nothing to show it on, and an older ComfyUI has no such call."""
+    if node_id is None:
+        return
+    try:
+        from server import PromptServer
+
+        PromptServer.instance.send_progress_text(text, node_id)
+    except (ImportError, AttributeError) as exc:
+        log.debug("[DMM.locate] place not shown on the node: %s", exc)
 
 
 class DMMLocate:
@@ -16,7 +31,8 @@ class DMMLocate:
     RETURN_TYPES = (T_LOCATION, "STRING")
     RETURN_NAMES = ("location", "summary")
     DESCRIPTION = ("Type a city (add a region or country after a comma if needed) or coordinates "
-                   "such as 64.14, -21.94. Uses a bundled GeoNames table first, offline.")
+                   "such as 64.14, -21.94. Uses a bundled GeoNames table first, offline. Or turn on "
+                   "random_place: a random point on Earth, then the closest town to it.")
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -28,18 +44,35 @@ class DMMLocate:
                                         "tooltip": "How far to look for cameras and local feeds"}),
                 "allow_online_lookup": ("BOOLEAN", {"default": True,
                                                     "tooltip": "Ask Open-Meteo's geocoder when the offline table has no match"}),
-            }
+            },
+            "optional": {
+                "random_place": ("BOOLEAN", {"default": False,
+                                             "tooltip": "Ignore the typed place: pick a random point on Earth and "
+                                                        "go to the closest town"}),
+                "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "control_after_generate": True,
+                                 "tooltip": "Which random place. The same number always gives the same town; set the "
+                                            "control below to randomize for a new one each run"}),
+            },
+            "hidden": {"unique_id": "UNIQUE_ID"},
         }
 
-    def run(self, place, radius_km, allow_online_lookup):
-        from ..geo import LocateError, locate
+    def run(self, place, radius_km, allow_online_lookup, random_place=False, seed=0, unique_id=None):
+        from ..geo import LocateError, country_name, locate, random_location
 
-        try:
-            loc = locate(place, radius_km=float(radius_km), allow_online=bool(allow_online_lookup))
-        except LocateError as exc:
-            raise ValueError(f"[DMM] {exc}") from None
-        text = (f"{loc['name']}, {loc['admin1'] + ', ' if loc['admin1'] else ''}{loc['country'] or 'at sea'} "
+        picked = ""
+        if random_place:
+            loc, picked = random_location(seed, radius_km=float(radius_km))
+        else:
+            try:
+                loc = locate(place, radius_km=float(radius_km), allow_online=bool(allow_online_lookup))
+            except LocateError as exc:
+                raise ValueError(f"[DMM] {exc}") from None
+        text = (f"{loc['name']}, {loc['admin1'] + ', ' if loc['admin1'] else ''}{country_name(loc['country']) if loc['country'] else 'at sea'} "
                 f"({loc['lat']:.4f}, {loc['lon']:.4f}), {loc['timezone']}, via {loc['source']}")
+        if picked:
+            text = f"{picked}: {text}"
+            log.info("[DMM.locate] %s", text)
+        _show_on_node(text, unique_id)
         return (loc, text)
 
 

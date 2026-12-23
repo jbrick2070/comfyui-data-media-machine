@@ -40,7 +40,10 @@
    "widgets_values": [
     "Los Angeles, US",
     50.0,
-    true
+    true,
+    false,
+    0,
+    "randomize"
    ]
   },
   {
@@ -236,11 +239,12 @@
    "properties": {
     "Node name for S&R": "DMM_Render"
    },
-   "title": "DMM Render (LTX-2.5)",
+   "title": "DMM Render",
    "widgets_values": [
     "24gb",
     0,
-    "fixed"
+    "fixed",
+    "fast (no AI)"
    ]
   },
   {

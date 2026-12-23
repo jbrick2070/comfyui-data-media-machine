@@ -1233,8 +1233,26 @@ class Ltx25VideoEngine(_MC.MotionEngineBase):
             peak = probe.stop()
 
             if results is not None:
-                self._retain_model_patchers(results, prepared)
-            _wb.reclaim_idle_models(reason="%s post-decode" % self.name)
+                # Detach this shot's DiT/modality patchers directly instead of
+                # retaining every shot's 13.1 GB patcher in prepared["patchers"]
+                # until episode teardown.
+                for nid in ("unet", "modality"):
+                    out = results.get(nid)
+                    obj = out[0] if out else None
+                    detach = getattr(obj, "detach", None)
+                    if callable(detach):
+                        try:
+                            detach(unpatch_all=True)
+                        except TypeError:
+                            detach()
+                        except Exception:  # noqa: BLE001 - best-effort detach
+                            pass
+                results = None
+            try:
+                from .vram_levers import flush_comfy_models
+                flush_comfy_models(reason="%s post-decode" % self.name)
+            except Exception:  # noqa: BLE001 - fallback to legacy reclaim
+                _wb.reclaim_idle_models(reason="%s post-decode" % self.name)
         if images is None:
             raise _wb.GraphExecutionError(
                 "%s: run_graph produced no terminal image" % self.name)
@@ -1286,6 +1304,7 @@ class Ltx25VideoEngine(_MC.MotionEngineBase):
                 scope.update({"key": key, "clip": clip_out, "neg": neg_out})
 
         frames = _wb.images_to_uint8(images)
+        images = None  # release ~1.86 GB float32 tensor before ffmpeg encode
         # THE PIPELINE INVARIANT, before any trim. The graph was asked for
         # exactly ``length`` frames, so any other count means a node snapped
         # somewhere we did not plan for -- and finding that out after the trim
@@ -1311,6 +1330,7 @@ class Ltx25VideoEngine(_MC.MotionEngineBase):
         out_path = otr_engine_tmp_mp4("dmm_%s_" % self.name)
         path, n = _wb.encode_frames_to_silent_mp4(frames, out_path,
                                                   self.target_fps)
+        frames = None
         # PROVE the silent bt709/yuv420p contract on the file we just wrote
         # (G5.1). This lane's model genuinely produces audio, so "silent by
         # construction" is exactly the kind of claim that survives a graph edit

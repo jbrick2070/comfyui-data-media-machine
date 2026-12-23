@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 from dmm import camera_health, geo, net, paths
-from dmm.contracts import SATELLITE_LABEL, SRC_CAMERA, SRC_SATELLITE, SRC_SYNTHETIC, SYNTHETIC_LABEL
+from dmm.contracts import MOVE_MODEL, MOVE_ZOOM, SATELLITE_LABEL, SRC_CAMERA, SRC_SATELLITE, SRC_SYNTHETIC, SYNTHETIC_LABEL
 from dmm.providers.cameras import CAMERA_PROVIDERS, Camera
 
 
@@ -124,6 +124,7 @@ def test_network_blocked_every_shot_is_synthetic_and_labelled(tmp_path, state_di
         net.set_replay(None)
     assert [s["source_kind"] for s in shots] == [SRC_SYNTHETIC] * 4
     assert all(s["label"] == SYNTHETIC_LABEL for s in shots)
+    assert {s["motion"] for s in shots} == {MOVE_ZOOM}  # no map: nothing for the video model to hold on to
     assert credits == [] and notes
     for s in shots:
         img = Image.open(paths.from_rel(s["still_path"]))
@@ -154,6 +155,10 @@ def test_nearest_live_camera_is_used(place, provider, replay_cams):
     cams = [s for s in shots if s["source_kind"] == SRC_CAMERA]
     assert cams, [s["label"] for s in shots]
     assert all(s["camera"]["provider"] == provider for s in cams)
+    assert {s["motion"] for s in cams} == {MOVE_MODEL}
+    assert not any("people" in s["prompt"] for s in cams)  # it drew walkers on a motorway
+    oncoming = "right" if provider in ("tfl_jamcams", "data_gov_sg") else "left"
+    assert all("On the %s road, cars approach" % oncoming in s["prompt"] for s in cams)
     assert all(s["label"].startswith("Live camera still, motion generated:") for s in cams)
     assert CAMERA_PROVIDERS[provider].credit in credits
     distances = [s["camera"]["distance_km"] for s in cams]
@@ -168,6 +173,7 @@ def test_no_camera_place_gets_satellite_wide_and_labelled_synthetic(replay_cams)
     assert kinds["wide"] == SRC_SATELLITE and kinds["street"] == SRC_SYNTHETIC
     wide = next(s for s in shots if s["role"] == "wide")
     assert wide["label"].startswith(SATELLITE_LABEL)
+    assert wide["motion"] == MOVE_ZOOM                 # the video model must not redraw what the satellite saw
     assert any("GIBS" in c for c in credits)
     assert any("no public camera" in n for n in notes)
 

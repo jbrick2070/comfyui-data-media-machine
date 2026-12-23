@@ -1,14 +1,21 @@
 """Render DMM shots into silent clips on the local LTX lane.
 
-``render_shots(shots, tier, seed)`` turns each :class:`~dmm.contracts.Shot`
-(a still plus a motion prompt) into a silent bt709 MP4 under the DMM state
-folder's ``clips/`` and returns one :class:`~dmm.contracts.Clip` per shot.
+``render_shots(shots, tier, seed, video_model=...)`` turns each :class:`~dmm.contracts.Shot`
+into a silent bt709 MP4 under the DMM state folder's ``clips/`` and returns one
+:class:`~dmm.contracts.Clip` per shot.
 
-Three lanes, keyed by VRAM tier:
+Only camera shots can go to a video model, and only when one is picked. With
+``MODEL_FAST`` a camera shot is a film of the camera's own older pictures, or its
+still over the drawn town. Satellite films, drawings and zooms never need a
+model or a GPU (:mod:`dmm.films`, :mod:`dmm.day`, :mod:`dmm.still_zoom`).
+
+Three model lanes, keyed by VRAM tier:
 
 * ``16gb``     -- LTX 2.5 Distilled, two-stage, mix4x8 DiT (OTR ``ltx25_video``)
 * ``24gb``     -- the same graph on the int8 DiT
-* ``8gb_lite`` -- LTX-Video 0.9.8 distilled 2B, single pass, 512x288
+* ``8gb_lite`` -- LTX-Video 0.9.8 distilled 2B, single pass, 768x448
+
+``video_model`` can pick another lane than the tier's own (:func:`lane_tier`).
 
 Order of work, and why:
 
@@ -34,13 +41,23 @@ import shutil
 import time
 
 from .. import paths as dmm_paths
-from ..contracts import TIER_8GB_LITE, TIER_16GB, TIER_24GB, TIERS
+from ..contracts import (CAMERA_INSET_LABEL, CAMERA_LABEL, CAMERA_ZOOM_LABEL, MODEL_AUTO, MODEL_FAST, MODEL_LTX25,
+                         MODEL_LTX_2B, MOVE_DRAW, MOVE_FILM, MOVE_MODEL, SRC_CAMERA, TIER_8GB_LITE, TIER_16GB,
+                         TIER_24GB, TIERS, VIDEO_MODELS)
 
 _LOG = logging.getLogger("DMM.video.render")
 
 #: The default clip length: 97 frames at 25 fps (3.88 s), the one length the
 #: locked LTX 2.5 recipe renders and a legal 8n+1 length on the 8 GB lane.
 DEFAULT_FRAMES = 97
+#: The size of the clips each lane delivers, so the other shots match them.
+CLIP_SIZE = {TIER_16GB: (1664, 960), TIER_24GB: (1664, 960), TIER_8GB_LITE: (768, 448)}
+#: The size on every card when no model is used.
+FAST_SIZE = (1664, 960)
+FPS = 25.0
+#: A drawing shows 12.5 pictures a second, each for two video frames.
+HELD = 2
+INSET_S = 5.0
 
 
 def _lane_classes():
@@ -60,6 +77,19 @@ def lane_class(tier: str):
         raise ValueError("unknown tier %r; expected one of %s"
                          % (tier, ", ".join(TIERS)))
     return _lane_classes()[tier]
+
+
+def lane_tier(tier: str, video_model: str = MODEL_AUTO) -> str:
+    """The tier whose lane runs ``video_model`` on a ``tier`` card."""
+    lane_class(tier)
+    if video_model not in VIDEO_MODELS:
+        raise ValueError("unknown video model %r; expected one of %s" % (video_model, ", ".join(VIDEO_MODELS)))
+    if video_model == MODEL_LTX_2B:
+        return TIER_8GB_LITE
+    if video_model == MODEL_LTX25 and tier == TIER_8GB_LITE:
+        raise ValueError("%s needs the 16gb or 24gb tier; on 8gb_lite pick %s or %s"
+                         % (MODEL_LTX25, MODEL_AUTO, MODEL_LTX_2B))
+    return tier
 
 
 def _make_lane(tier: str):
@@ -194,29 +224,150 @@ def _make_progress(progress, total: int):
     return lambda done: None
 
 
-def render_shots(shots, tier: str, seed: int, progress=None) -> list:
-    """Render every shot on ``tier``'s lane; return one Clip per shot, in order.
+def render_shots(shots, tier: str, seed: int, progress=None, video_model: str = MODEL_AUTO) -> list:
+    """Render every shot; return one Clip per shot, in order.
 
     ``seed`` is the run seed; shot ``i`` renders with ``seed + i`` so two shots
     on the same still still differ, and a re-run with the same seed repeats.
     """
     shots = list(shots or [])
-    cls = lane_class(tier)
-    contract = cls.frame_contract
-    plan = [(shot, _frames_for(shot, contract), _still_for(shot)) for shot in shots]
-    if not plan:
-        return []
+    tier = lane_tier(tier, video_model)
+    size = FAST_SIZE if video_model == MODEL_FAST else CLIP_SIZE[tier]
+    contract = lane_class(tier).frame_contract
+    modelled, others = [], []
+    for i, shot in enumerate(shots):
+        still, motion = _still_for(shot), shot.get("motion") or MOVE_MODEL
+        if motion == MOVE_MODEL and video_model != MODEL_FAST:
+            modelled.append((i, shot, _frames_for(shot, contract), still))
+        else:
+            others.append((i, shot, still))
+    if modelled:
+        _require_weights(tier)
+    tick = _make_progress(progress, len(shots)) if shots else None
+    clips = _camera_films([(i, shot) for i, shot, _still in others if shot.get("source_kind") == SRC_CAMERA], tier, size)
+    for i, shot, still in others:
+        if i not in clips:
+            clips[i] = _clip_without_model(i, shot, still, tier, size)
+        tick(len(clips))
+    if modelled:
+        clips.update(_render_with_model(modelled, tier, seed, lambda done: tick(len(others) + done)))
+    return [clips[i] for i in range(len(shots))]
 
-    _require_weights(tier)
+
+def _clip_path(index: int, shot, tier: str):
+    return dmm_paths.sub_dir("clips") / ("%02d_%s_%s.mp4" % (index, _safe_name(shot.get("shot_id")), tier))
+
+
+def _clip_record(shot, dst, frames: int, started: float, label: str, film: dict | None = None) -> dict:
+    clip = {
+        "shot_id": shot.get("shot_id") or "", "mp4_path": dmm_paths.to_rel(dst), "frames": frames, "fps": FPS,
+        "source_kind": shot.get("source_kind"), "label": label,
+        "seconds_to_render": round(time.perf_counter() - started, 3), "peak_vram_gib": 0.0,
+    }
+    if film:
+        clip["film"] = {name: film[name] for name in ("times", "show", "clock")}
+    return clip
+
+
+def _camera_films(rows: list, tier: str, size: tuple) -> dict:
+    """Clips made of each camera's own older pictures, by index; a camera that
+    keeps none is left out. The wait is for the network, so they run together."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .. import films
+
+    def make(row):
+        index, shot = row
+        started, dst, job = time.perf_counter(), _clip_path(index, shot, tier), shot.get("drawing")
+        if not job or shot.get("motion") != MOVE_MODEL:
+            return None
+        try:
+            film, label = films.camera_film(shot["camera"], job["now"], _zone(job["timezone"]), size, dst)
+        except Exception as exc:  # noqa: BLE001 - the live still is shown instead
+            _LOG.info("[DMM video] %s: no camera film: %s", shot.get("shot_id"), dmm_paths.redact(str(exc)))
+            return None
+        return index, _clip_record(shot, dst, film["frames"], started, label, film)
+
+    with ThreadPoolExecutor(3) as pool:
+        return dict(made for made in pool.map(make, rows) if made)
+
+
+def _clip_without_model(index: int, shot, still: str, tier: str, size: tuple) -> dict:
+    """A satellite film, a drawing, a live still over a drawing, or at last a plain zoom."""
+    from .. import day, drawing
+    from ..globe import _write_clip
+    started, dst, label = time.perf_counter(), _clip_path(index, shot, tier), shot.get("label", "")
+    motion, job = shot.get("motion"), dict(shot.get("drawing") or {})
+    if motion == MOVE_FILM:
+        film = shot["film"]
+        _resize(dmm_paths.from_rel(film["clip"]), size, dst)
+        return _clip_record(shot, dst, film["frames"], started, label, film)
+    if motion == MOVE_MODEL and shot.get("source_kind") == SRC_CAMERA and job:
+        day.town(job["lat"], job["lon"])         # saves the map, so the helpers do not all fetch it
+        label = label.replace(CAMERA_LABEL, CAMERA_INSET_LABEL, 1)
+        job["count"] = round(INSET_S * FPS / HELD)
+    elif motion == MOVE_DRAW:
+        job["count"] = max(2, int(shot["frames"]) // HELD)
+    else:
+        return _zoom_clip(index, shot, int(shot.get("frames") or DEFAULT_FRAMES), still, tier, size)
+    job["size"] = list(size)
+    count = _write_clip(drawing.pictures(job), size, FPS, HELD, dst)
+    film = {"times": day.times(job), "show": HELD, "clock": "minute"} if motion == MOVE_DRAW else None
+    return _clip_record(shot, dst, count, started, label, film)
+
+
+def _zone(name: str):
+    from ..sun import _zone as find
+    return find(name)
+
+
+def _resize(src, size: tuple, dst) -> None:
+    from ..assemble.mux import _ffmpeg, _run, _video_size
+    if tuple(_video_size(src)) == tuple(size):
+        shutil.copyfile(src, dst)
+        return
+    _run([_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-an", "-vf",
+          "scale=%d:%d:flags=lanczos,format=yuv420p" % tuple(size), "-c:v", "libx264", "-preset", "medium", "-crf", "17",
+          "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart",
+          str(dst)], "resizing a film")
+
+
+def _zoom_clip(index: int, shot, frames: int, still: str, tier: str, size: tuple) -> dict:
+    from ..still_zoom import write_zoom
+    started, dst = time.perf_counter(), _clip_path(index, shot, tier)
+    count = write_zoom(still, dst, size, frames, FPS)
+    return _clip_record(shot, dst, count, started, shot.get("label", "").replace(CAMERA_LABEL, CAMERA_ZOOM_LABEL, 1))
+
+
+def _render_faithful(lane, request: dict, prepared, still: str) -> dict | None:
+    """The lane's clip, or None when it does not show the scene the camera saw.
+
+    Only a lane that sets ``check_scene`` is checked; the bigger model keeps to
+    the still on its own."""
+    raw = lane.render_clip(request, prepared)
+    clip = (raw or {}).get("out_path") or ""
+    if not getattr(lane, "check_scene", False) or not os.path.isfile(clip):
+        return raw
+    from . import faithful
+    changed, moving = faithful.measure(clip, still, lane.render_canvas)
+    problem = faithful.verdict(changed, moving)
+    _LOG.info("[DMM video] %s: %.0f%% of the background changed, movement across %.0f%%%s", request["shot_id"],
+              changed * 100, moving * 100, "; not used, " + problem if problem else "")
+    if not problem:
+        return raw
+    os.unlink(clip)
+    return None
+
+
+def _render_with_model(plan: list, tier: str, seed: int, tick) -> dict:
+    """Render ``(index, shot, frames, still)`` rows on the tier's lane; clips by index."""
     evict_other_heavy_models(reason="DMM render %s" % tier)
 
     lane = _make_lane(tier)
     if callable(getattr(lane, "assert_usable", None)):
         lane.assert_usable(None, {})
-    tick = _make_progress(progress, len(plan))
-    clips_dir = dmm_paths.sub_dir("clips")
     cuda = _torch_cuda()
-    clips = []
+    clips = {}
     prepared = None
     scope_token = None
     try:
@@ -224,21 +375,33 @@ def render_shots(shots, tier: str, seed: int, progress=None) -> list:
         begin = getattr(lane, "begin_encoder_scope", None)
         if callable(begin):
             scope_token = begin()
-        tick(0)
-        for index, (shot, frames, still) in enumerate(plan):
+        for done, (index, shot, frames, still) in enumerate(plan, 1):
             shot_seed = int(seed) + index
             request = _request_for(shot, lane, frames, shot_seed, still)
             _reset_peak(cuda)
             started = time.perf_counter()
-            raw = lane.render_clip(request, prepared)
+            raw = _render_faithful(lane, request, prepared, still)
             elapsed = time.perf_counter() - started
+            if raw is None:
+                _LOG.warning("[DMM video] %s: using a plain zoom of the camera picture", shot.get("shot_id"))
+                clips[index] = dict(_zoom_clip(index, shot, frames, still, tier, CLIP_SIZE[tier]),
+                                    seconds_to_render=round(elapsed, 3), peak_vram_gib=_peak_gib(cuda))
+                tick(done)
+                continue
             src = (raw or {}).get("out_path") or ""
             if not src or not os.path.isfile(src):
                 raise RuntimeError("shot %r: the lane returned no clip file"
                                    % (shot.get("shot_id"),))
-            dst = clips_dir / ("%02d_%s_%s.mp4" % (index, _safe_name(shot.get("shot_id")), tier))
+            dst = _clip_path(index, shot, tier)
             shutil.move(src, str(dst))
-            clips.append({
+            vram_peak = _peak_gib(cuda)
+            raw_peak_mb = (raw or {}).get("vram_peak_mb")
+            if raw_peak_mb is not None:
+                try:
+                    vram_peak = max(vram_peak, round(float(raw_peak_mb) / 1024.0, 3))
+                except (TypeError, ValueError):
+                    pass
+            clips[index] = {
                 "shot_id": shot.get("shot_id") or "",
                 "mp4_path": dmm_paths.to_rel(dst),
                 "frames": int((raw or {}).get("frame_count") or frames),
@@ -246,11 +409,11 @@ def render_shots(shots, tier: str, seed: int, progress=None) -> list:
                 "source_kind": shot.get("source_kind"),
                 "label": shot.get("label", ""),
                 "seconds_to_render": round(elapsed, 3),
-                "peak_vram_gib": _peak_gib(cuda),
-            })
+                "peak_vram_gib": vram_peak,
+            }
             _LOG.info("[DMM video] %s rendered %s in %.1f s", tier,
                       shot.get("shot_id"), elapsed)
-            tick(index + 1)
+            tick(done)
     finally:
         end = getattr(lane, "end_encoder_scope", None)
         if callable(end) and scope_token is not None:
@@ -263,7 +426,12 @@ def render_shots(shots, tier: str, seed: int, progress=None) -> list:
                 lane.teardown(prepared)
             except Exception as exc:  # noqa: BLE001 - never mask the render error
                 _LOG.warning("[DMM video] lane teardown failed: %s", exc)
+        try:
+            from .vram_levers import flush_comfy_models
+            flush_comfy_models(reason="DMM render %s teardown" % tier)
+        except Exception as exc:  # noqa: BLE001 - never mask the render error
+            _LOG.warning("[DMM video] post-episode flush failed: %s", exc)
     return clips
 
 
-__all__ = ["DEFAULT_FRAMES", "render_shots", "evict_other_heavy_models", "lane_class"]
+__all__ = ["DEFAULT_FRAMES", "render_shots", "evict_other_heavy_models", "lane_class", "lane_tier"]

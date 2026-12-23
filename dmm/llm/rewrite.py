@@ -72,7 +72,7 @@ def make_validator(template: str, numbers: list) -> Callable[[dict], Optional[st
     return validate
 
 
-def rewrite_narration(facts: list, style: str, numbers: list, *,
+def rewrite_narration(facts: list, style: str, numbers: list, *, seed: int = 0,
                       generate: Optional[Callable[..., str]] = None) -> tuple:
     """Return ``(narration, rewritten)``.
 
@@ -107,7 +107,7 @@ def rewrite_narration(facts: list, style: str, numbers: list, *,
                 log.info("[DMM.llm] Qwen3.5-4B is not provisioned; using the template narration")
                 return template, False
             try:
-                with loaded_llm() as gen:
+                with loaded_llm(seed=seed) as gen:
                     text = run(gen)
             except ModelMissing as exc:
                 log.info("[DMM.llm] LLM rewrite unavailable (%s); using the template narration", exc)

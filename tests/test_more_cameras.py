@@ -26,7 +26,7 @@ def test_new_networks_give_labelled_credited_shots(place, provider, credit, repl
 
 def test_iceland_credit_carries_what_its_licence_asks_for():
     text = CAMERA_PROVIDERS["vegagerdin"].credit_on("2026-12-22")
-    for part in ("Icelandic Road and Coastal Administration", "Road cameras", "2026-12-22", "CC BY 4.0", "motion added"):
+    for part in ("Icelandic Road and Coastal Administration", "Road cameras", "2026-12-22", "CC BY 4.0", "picture edited"):
         assert part in text
 
 
