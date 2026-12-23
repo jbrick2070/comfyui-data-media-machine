@@ -85,6 +85,33 @@ def friendly_line(weather: dict, air: dict, unit: str, golden: bool, seed: int) 
     return rng.choice(options)
 
 
+def _ground_line(g: dict) -> str:
+    """The land and the sea floor around the place, "" when there is nothing to tell.
+    "About", because the open heights read a little low."""
+    from .ground import LOW_COAST_M, about
+
+    reach, high, low, deep = g["radius_km"], g.get("highest_m"), g.get("lowest_m"), about(g.get("deepest_m") or 0)
+    if high is None:
+        down = about(-g["here_m"]) or deep
+        deeper = f", and about {deep:,} at its deepest within {reach} kilometres" if deep >= 1.05 * down else ""
+        return f"Below the surface, the sea floor lies about {down:,} metres down{deeper}." if down else ""
+    top, bottom = about(high), about(low)
+    if deep >= 20 and high < LOW_COAST_M:
+        return (f"The land here is low, and within {reach} kilometres the sea floor drops to about {deep:,} metres "
+                "below the surface.")
+    if deep >= 20:
+        return (f"Within {reach} kilometres, the land rises to about {top:,} metres "
+                f"and the sea floor drops to about {deep:,} metres below the surface.")
+    if top <= 0:
+        return f"All the land within {reach} kilometres lies below sea level, by up to about {-bottom:,} metres."
+    if bottom <= -10:
+        return (f"Within {reach} kilometres, the land runs from about {-bottom:,} metres below sea level "
+                f"to about {top:,} metres above it.")
+    if high - low < 60 or bottom <= 0:
+        return f"Within {reach} kilometres, the land rises no higher than about {top:,} metres above sea level."
+    return f"Within {reach} kilometres, the land climbs from about {bottom:,} to about {top:,} metres above sea level."
+
+
 def distill(bundle: Bundle, now: float, shots: list | None = None, seed: int = 0) -> list[str]:
     loc = bundle["location"]
     unit_t, unit_v = _units(loc.get("country", ""))
@@ -201,6 +228,9 @@ def distill(bundle: Bundle, now: float, shots: list | None = None, seed: int = 0
             facts.append("From above, satellite pictures show the last "
                          + (f"{len(film['times'])} days." if film["clock"] == "day" else "24 hours."))
 
+    g = _lane(bundle, "ground")        # near the end, when the ground is cut open on screen
+    if g and (line := _ground_line(g["data"])):
+        facts.append(line)
     facts.append(friendly_line(weather, air, unit_t, golden, seed))
     return facts
 

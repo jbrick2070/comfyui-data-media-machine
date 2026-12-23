@@ -13,6 +13,7 @@ from ..contracts import T_BUNDLE, T_CLIPS, T_VOICE
 
 log = logging.getLogger("data_media_machine.assemble")
 CLOSING_ZOOM_S = 8.0  # about how long each closing picture stays up
+SHORTEST_VIEW_S = 4.0  # less than this is not worth a flight over the town
 
 
 def _music_to_wav(music) -> str | None:
@@ -108,9 +109,36 @@ def _closing(bundle: dict, now: float, seconds: float, size: tuple, fps: float) 
     return [dict(clip, seconds_to_render=round(time.perf_counter() - started, 3))], credits
 
 
+def _ending(bundle: dict, now: float, missing: float, size: tuple, fps: float) -> tuple[list, list]:
+    """Clips for the narration that outlasts the shots: the town from the air (or
+    the region from space where there is none), then the ground under it cut open.
+    Returns (clips, credits)."""
+    from .. import globe, ground
+    from ..assemble.mux import CROSSFADE_S
+
+    loc, run_id, need, below = bundle["location"], bundle.get("run_id", ""), missing + CROSSFADE_S + 0.5, None
+    if loc and missing >= ground.LEAST_S:
+        alone = need < ground.SLICE_S + SHORTEST_VIEW_S
+        below = ground.render_slice(loc, need if alone else ground.SLICE_S, size, fps, run_id)
+        if below and alone:
+            return [below[0]], below[1]
+        if below:
+            need += CROSSFADE_S - ground.SLICE_S
+    weather = (bundle.get("lanes", {}).get("weather") or {}).get("data") or {}
+    made = globe.render_flyover(loc, weather, now, need, size, fps, run_id)
+    if made:
+        clips, owed = [made[0]], list(made[1])
+    else:
+        clips, owed = _closing(bundle, now, need, size, fps)
+        clips = clips or _closing_zooms(run_id, need, size, fps)
+    if below:
+        clips, owed = [*clips, below[0]], owed + below[1]
+    return clips, owed
+
+
 def _with_map_clips(clips: list, voice: dict, bundle: dict | None, opener: bool, fill: bool) -> tuple[list, dict | None]:
-    """Add the shared globe opener, and a closing flyover when the narration is
-    longer than the picture. Returns new clips and a bundle with their credits."""
+    """Add the shared globe opener, and the ending when the narration is longer
+    than the picture. Returns new clips and a bundle with their credits."""
     if not clips or not bundle or not (opener or fill):
         return clips, bundle
     import time
@@ -130,15 +158,11 @@ def _with_map_clips(clips: list, voice: dict, bundle: dict | None, opener: bool,
         shown = sum(float(c.get("frames", 0)) / float(c.get("fps") or fps) for c in out) - CROSSFADE_S * (len(out) - 1)
         missing = float(voice.get("seconds", 0)) - shown
         if missing > 1.0:
-            weather = (bundle.get("lanes", {}).get("weather") or {}).get("data") or {}
-            made = globe.render_flyover(loc, weather, now, missing + CROSSFADE_S + 0.5, size, fps, run_id)
-            if made:
-                out.append(made[0])
-                credits += [c for c in made[1] if c not in credits]
-            else:
-                more, owed = _closing(bundle, now, missing + CROSSFADE_S + 0.5, size, fps)
-                out += more or _closing_zooms(run_id, missing + CROSSFADE_S + 0.5, size, fps)
-                credits += [c for c in owed if c not in credits]
+            more, owed = _ending(bundle, now, missing, size, fps)
+            out += more
+            for credit in owed:
+                if credit not in credits:
+                    credits.append(credit)
     return out, dict(bundle, credits=credits)
 
 
@@ -167,8 +191,8 @@ class DMMAssemble:
                            "Every report opens on the same globe, which turns and zooms down to the place. "
                            "Needs the bundle input."}),
                 "flyover_fill": ("BOOLEAN", {"default": True, "tooltip":
-                                 "When the narration outlasts the shots, fly around the real buildings "
-                                 "instead of freezing the last frame. Needs the bundle input."}),
+                                 "When the narration outlasts the shots, fly around the real buildings, then cut "
+                                 "the ground open to show the hills and the sea floor. Needs the bundle input."}),
             },
             "optional": {
                 "bundle": (T_BUNDLE,),

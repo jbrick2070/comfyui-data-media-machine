@@ -1,4 +1,4 @@
-"""Keyless data adapters: weather, air, marine, quakes, alerts, hazards, flights.
+"""Keyless data adapters: weather, air, marine, quakes, alerts, hazards, flights, ground.
 
 Each lane's ``data`` dict uses metric units and plain keys; the script stage
 converts units for the audience. Every adapter rounds coordinates to 4
@@ -10,6 +10,7 @@ import math
 import urllib.parse
 from datetime import datetime, timezone
 
+from .. import maptiles
 from ..contracts import Lane, Location
 from ..geo import haversine_km
 from . import base
@@ -394,3 +395,22 @@ class OpenSky(Provider):
                          "speed_kt": round(s[9] * 1.94384, 1) if s[9] is not None else None,
                          "distance_km": round(haversine_km(loc["lat"], loc["lon"], s[6], s[5]), 1)})
         return self.make_lane(_summarise_aircraft(loc, rows), float(payload["time"]) if payload.get("time") else None)
+
+
+@register
+class TerrainTiles(Provider):
+    """The land and the sea floor around the place, for the slice that ends a report."""
+    id = "terrain_tiles"
+    lane = "ground"
+    hosts = maptiles.DEM_HOSTS + maptiles.TILE_HOSTS
+    credit = maptiles.DEM_CREDIT
+
+    def url(self, loc: Location) -> str:
+        """The tile under the place; ``ground.load`` reads the ones around it as well."""
+        x, y = maptiles.lonlat_to_tile(loc["lon"], loc["lat"], 10)
+        return maptiles.DEM_URL.format(z=10, x=int(x), y=int(y))
+
+    def fetch(self, loc: Location) -> Lane:
+        from .. import ground
+
+        return self.make_lane(ground.facts(ground.load(loc["lat"], loc["lon"])), None)

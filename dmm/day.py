@@ -4,7 +4,7 @@ hour by hour, and the real streets where the map has them. Nothing is generated.
 A drawing job is a plain dict, so a helper process can draw its share of the
 pictures (:mod:`dmm.drawing`). ``painter(job)`` returns a function that draws
 picture ``i``. Jobs are ``town_day``, ``sky_day`` (open sea, or no map),
-``inset`` (a live camera still over the town), ``flyover`` and ``opener``.
+``inset`` (a live camera still over the town), ``flyover``, ``slice`` and ``opener``.
 """
 from __future__ import annotations
 
@@ -154,9 +154,9 @@ def painter(job: dict):
         return _day_painter(job)
     if job["kind"] == "inset":
         return _inset_painter(job)
-    from . import globe
+    from . import globe, ground
 
-    return {"flyover": globe.flyover_painter, "opener": globe.opener_painter}[job["kind"]](job)
+    return {"flyover": globe.flyover_painter, "opener": globe.opener_painter, "slice": ground.painter}[job["kind"]](job)
 
 
 def times(job: dict) -> list[float]:

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+* Beneath your feet: a report now ends on the ground under the place, cut open.
+  The cut comes in from the edge of an 80 km block and turns below the place, so
+  hills and the drop to the sea floor show at a glance. One spoken sentence gives
+  the heights and makes a report a few seconds longer. The slice takes over part
+  of the closing flyover. There is none beyond 84 degrees or within 40 km of the
+  180 degree line, where the height data does not meet; reports there end as before.
+* Bad points in the open height data are found by comparing two zoom levels:
+  Bermuda, 79 m at its highest, had a needle of 482 m.
+* Corrected the README: Open-Meteo's free service is for non-commercial use, as
+  the flight feeds are. It had listed only the flight feeds.
+
 ## 4.0.0
 
 A rebuild of Data Media Machine. Any place on Earth, not only Los Angeles.

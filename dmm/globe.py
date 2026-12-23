@@ -434,11 +434,11 @@ def _write_clip(frames, size: tuple[int, int], fps: float, held: int, out: Path)
     return count
 
 
-def _clip(shot_id: str, out: Path, frames: int, fps: float, started: float) -> Clip:
+def _clip(shot_id: str, out: Path, frames: int, fps: float, started: float, label: str = MAP_LABEL) -> Clip:
     import time
 
     return Clip(shot_id=shot_id, mp4_path=paths.to_rel(out), frames=frames, fps=fps, source_kind=SRC_MAP,
-                label=MAP_LABEL, seconds_to_render=round(time.perf_counter() - started, 3), peak_vram_gib=0.0)
+                label=label, seconds_to_render=round(time.perf_counter() - started, 3), peak_vram_gib=0.0)
 
 
 def _held(fps: float) -> int:

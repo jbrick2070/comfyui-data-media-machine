@@ -46,6 +46,9 @@ CAMERA_FILM_LABEL = "Real camera pictures, time-lapse:"
 CAMERA_INSET_LABEL = "Live camera still on a drawn map:"
 CAMERA_LABELS = (CAMERA_LABEL, CAMERA_ZOOM_LABEL, CAMERA_FILM_LABEL, CAMERA_INSET_LABEL)
 MAP_LABEL = "Animated map drawn from open data, not a live view"
+#: The same for the ground cut open.
+SLICE_LABEL = "Slice through the ground, drawn from height data, not a live view"
+MAP_LABELS = (MAP_LABEL, SLICE_LABEL)
 
 # ---- what moves the picture ----
 MOVE_MODEL = "model"  # the video model animates the still
@@ -79,7 +82,7 @@ class Location(TypedDict):
 
 
 class Lane(TypedDict):
-    lane: str            # "weather", "hours", "air", "marine", "quakes", "alerts", "hazards", "flights"
+    lane: str            # "weather", "hours", "air", "marine", "quakes", "alerts", "hazards", "flights", "ground"
     status: LaneStatus
     source: str          # provider id, e.g. "open_meteo"
     fetched_at: float    # unix seconds when we fetched

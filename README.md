@@ -58,7 +58,7 @@ flights overhead. Reports run for about a minute.
 | DMM Script | Turns the data into short spoken facts in local units. The optional Qwen3.5-4B rewrite is kept only if every number survives it unchanged. |
 | DMM Voice (Kokoro) | Reads the script with one of 28 English Kokoro voices (ONNX, CPU or GPU). |
 | DMM Render | Turns each shot into a silent clip. Tiers: `16gb`, `24gb`, `8gb_lite`. `video_model` picks what moves the camera pictures; the default uses no AI (see "Video models"). |
-| DMM Assemble Report | Adds the globe opener, and a flyover of the real buildings when the narration outlasts the shots; burns in labels, place, time and credits; adds a quiet music bed made from the weather (or your own audio); muxes to one MP4 with audio and video lengths checked. |
+| DMM Assemble Report | Adds the globe opener. When the narration outlasts the shots, it adds a flyover of the real buildings and a slice through the ground: 80 km of hills and sea floor cut open under the place. Burns in labels, place, time and credits; adds a quiet music bed made from the weather (or your own audio); muxes to one MP4 with audio and video lengths checked. |
 
 Ready-made graphs for each tier are in `example_workflows/` (they also appear
 in ComfyUI's workflow templates browser).
@@ -82,6 +82,10 @@ Each shot says what it is, on screen, and these labels cannot be switched off:
   on record is drawn low with dashed edges.
 * In a time-lapse the clock and weather on screen are those of the picture shown.
 * The opener and flyover read "Animated map drawn from open data, not a live view".
+* The slice reads "Slice through the ground, drawn from height data, not a live
+  view", and says how many times taller the heights are drawn. Only the shape of
+  the ground is data: the rock is plain, because its layers are not known. Peaks
+  read up to about 5% low, so the voice says "about".
 
 Assembly refuses to write a report if any non-camera shot lacks its label.
 
@@ -141,7 +145,7 @@ keep them if you publish a report.
 | Lane | Source | Terms |
 |---|---|---|
 | Place names | GeoNames cities15000 (bundled) | CC BY 4.0 |
-| Weather, air, sea | Open-Meteo (CAMS for air quality) | CC BY 4.0 |
+| Weather, air, sea | Open-Meteo (CAMS for air quality) | data CC BY 4.0; the free service is for **non-commercial** use |
 | Weather fallback | aviationweather.gov METAR | US government, public |
 | Earthquakes | USGS | US government, public |
 | Alerts (US) | National Weather Service | US government, public |
@@ -150,12 +154,16 @@ keep them if you publish a report.
 | Cameras | Caltrans; City of Austin (public domain); Icelandic Road and Coastal Administration (CC BY 4.0); Fintraffic / digitraffic.fi (CC BY 4.0); LTA via data.gov.sg (Singapore Open Data Licence); Powered by TfL Open Data | as listed |
 | Globe outlines | Natural Earth (bundled) | public domain |
 | Streets, buildings, water | OpenStreetMap contributors, OpenMapTiles, via OpenFreeMap | ODbL, credit required |
-| Elevation | Mapzen terrain tiles (AWS Open Data) | credit given |
+| Heights of land and sea floor | Mapzen terrain tiles (AWS Open Data), from [these sources](https://github.com/tilezen/joerd/blob/master/docs/attribution.md) | credit required |
 | On-screen font | Noto Sans (bundled) | SIL Open Font License 1.1 |
 | Satellite | NASA GIBS / Worldview; GeoColor by CIRA / NOAA | public, credit requested |
 
-The flight feeds allow non-commercial use only. If you use DMM commercially,
-turn `include_flights` off in DMM Gather or arrange access with those services.
+Two kinds of source allow non-commercial use only: the flight feeds, and
+Open-Meteo's free service, which DMM uses for weather, air, sea and looking up
+places that are not in the bundled table. For commercial use, turn
+`include_flights` off in DMM Gather and arrange access with
+[Open-Meteo](https://open-meteo.com/en/terms); DMM has no setting for a paid
+Open-Meteo plan yet.
 
 Models: LTX-2.5 and LTX-Video (Lightricks LTX license), Kokoro-82M
 (Apache-2.0), Qwen3.5-4B (Apache-2.0), T5-XXL (Apache-2.0). Check the LTX

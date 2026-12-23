@@ -93,7 +93,8 @@ class DMMGather:
                 "deadline_s": ("INT", {"default": 30, "min": 5, "max": 120,
                                        "tooltip": "Hard limit for the whole gather stage"}),
                 "include_flights": ("BOOLEAN", {"default": True, "tooltip":
-                                    "The flight feeds allow non-commercial use only. Turn off for commercial work."}),
+                                    "The flight feeds allow non-commercial use only. Turn off for commercial work, and "
+                                    "see the README: Open-Meteo's free weather service has the same limit."}),
             }
         }
 

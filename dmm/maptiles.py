@@ -270,18 +270,37 @@ def _without_spikes(grid):
     return grid
 
 
-class Elevation:
-    """Metres above sea level around a place, from 2 x 2 terrarium tiles."""
+def blend(grid, x, y):
+    """Values of a grid between its points: ``x`` columns and ``y`` rows from the first."""
+    import numpy as np
 
-    def __init__(self, lat: float, lon: float, z: int = 9):
+    i = np.clip(x.astype(np.int32), 0, grid.shape[1] - 2)
+    j = np.clip(y.astype(np.int32), 0, grid.shape[0] - 2)
+    u, v = (x - i).astype(np.float32), (y - j).astype(np.float32)
+    if grid.ndim == 3:
+        u, v = u[..., None], v[..., None]
+    wide = grid.shape[1]
+    flat, at = grid.reshape(-1, *grid.shape[2:]), j * wide + i
+    near, far = flat.take(at, axis=0), flat.take(at + wide, axis=0)
+    near += (flat.take(at + 1, axis=0) - near) * u
+    far += (flat.take(at + wide + 1, axis=0) - far) * u
+    return near + (far - near) * v
+
+
+class Elevation:
+    """Metres above sea level around a place, the sea floor included, from the
+    terrarium tiles within ``reach`` tile widths of it: 2 x 2 of them for half a tile."""
+
+    def __init__(self, lat: float, lon: float, z: int = 9, reach: float = 0.5):
         import numpy as np
         from PIL import Image
 
         self.z = z
         fx, fy = lonlat_to_tile(lon, lat, z)
-        self.x0, self.y0 = math.floor(fx - 0.5), math.floor(fy - 0.5)
+        self.x0, self.y0 = math.floor(fx - reach), math.floor(fy - reach)
+        across, down = math.floor(fx + reach) - self.x0 + 1, math.floor(fy + reach) - self.y0 + 1
         n = 2 ** z
-        grid = np.zeros((512, 512), dtype=np.float32)
+        grid = np.zeros((down * 256, across * 256), dtype=np.float32)
 
         def one(cell):
             i, j = cell
@@ -296,20 +315,26 @@ class Elevation:
                 raise MapUnavailable("an elevation tile has the wrong size")
             return i, j, rgb[..., 0] * 256 + rgb[..., 1] + rgb[..., 2] / 256 - 32768
 
-        with cf.ThreadPoolExecutor(max_workers=4) as pool:
-            for i, j, h in pool.map(one, [(i, j) for i in range(2) for j in range(2)]):
+        with cf.ThreadPoolExecutor(max_workers=6) as pool:
+            for i, j, h in pool.map(one, [(i, j) for i in range(across) for j in range(down)]):
                 grid[j * 256:(j + 1) * 256, i * 256:(i + 1) * 256] = h
         self.grid = _without_spikes(grid)
 
-    def at(self, lat, lon):
-        """Elevation at points (scalars or arrays); NaN outside the tiles."""
+    def at(self, lat, lon, smooth: bool = False):
+        """Elevation at points (scalars or arrays); NaN outside the tiles.
+        ``smooth`` blends the four nearest heights instead of taking one."""
         import numpy as np
 
         lat, lon = np.asarray(lat, dtype=float), np.asarray(lon, dtype=float)
         n = 2 ** self.z
         x = ((lon + 180) / 360 * n - self.x0) % n * 256
         y = ((1 - np.arcsinh(np.tan(np.radians(lat))) / np.pi) / 2 * n - self.y0) * 256
-        ok = (x >= 0) & (x < 512) & (y >= 0) & (y < 512)
+        rows, columns = self.grid.shape
         out = np.full(np.shape(x), np.nan)
+        if smooth:
+            ok = (x >= 0.5) & (x < columns - 0.5) & (y >= 0.5) & (y < rows - 0.5)
+            out[ok] = blend(self.grid, x[ok] - 0.5, y[ok] - 0.5)
+            return out
+        ok = (x >= 0) & (x < columns) & (y >= 0) & (y < rows)
         out[ok] = self.grid[y[ok].astype(int), x[ok].astype(int)]
         return out
