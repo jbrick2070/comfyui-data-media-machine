@@ -77,9 +77,13 @@ def test_one_module_spawns_processes():
     assert sorted(set(spawners)) == ["dmm/_shared/proc.py"]
 
 
-def test_no_shipped_code_downloads_models():
+def test_no_node_downloads_models():
+    """Only get_models.py may, which a person runs by hand; nothing in the pack loads it."""
     for rel, p in _shipped_py():
         text = p.read_text(encoding="utf-8")
+        assert not re.search(r"(import|from)\s+\.*get_models|import_module\(.*get_models", text), rel
+        if rel == "get_models.py":
+            continue
         for bad in ("snapshot_download", "hf_hub_download", "pip.main", "ensurepip", "urlretrieve"):
             assert bad not in text, (rel, bad)
 

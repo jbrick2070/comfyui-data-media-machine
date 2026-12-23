@@ -1,5 +1,5 @@
-"""Pinned files for the voice and text models, fetched only by
-``scripts/dmm_provision.py`` into the local Hugging Face cache.
+"""Pinned files for the voice and text models, fetched only by ``get_models.py``
+or ``scripts/dmm_provision.py`` into the local Hugging Face cache.
 
 Data only; nothing here downloads. Revisions and SHA-256 digests were read
 from the Hugging Face Hub on 2026-12-19 (LFS object ids for large files, a

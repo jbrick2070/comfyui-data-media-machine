@@ -6,9 +6,13 @@ reported as such instead of inventing times.
 """
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
+
+log = logging.getLogger("data_media_machine.sun")
 
 
 @dataclass
@@ -18,12 +22,19 @@ class SunDay:
     state: str                   # "normal", "polar_day", "polar_night"
 
 
+@lru_cache(maxsize=None)
 def _zone(tz: str):
+    """The IANA zone, or UTC with a warning (once per zone). Windows has no zone
+    data of its own: it comes from the ``tzdata`` package in requirements.txt."""
+    if not tz or tz == "UTC":
+        return timezone.utc
     try:
         from zoneinfo import ZoneInfo
 
-        return ZoneInfo(tz or "UTC")
-    except Exception:
+        return ZoneInfo(tz)
+    except Exception as exc:  # noqa: BLE001 -- a report in UTC beats no report
+        log.warning("[DMM] No data for time zone %s, so times are shown in UTC. Fix: install the tzdata "
+                    "package in ComfyUI's Python (%s)", tz, exc)
         return timezone.utc
 
 

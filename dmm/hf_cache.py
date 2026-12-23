@@ -11,7 +11,7 @@ Stdlib only; nothing happens at import. Two jobs:
 * :func:`offline` is a context manager that sets ``HF_HUB_OFFLINE=1`` and
   ``TRANSFORMERS_OFFLINE=1`` for the duration of a local model load, then puts
   back whatever was there. DMM never fetches a model from a node; the
-  provisioning script (``python scripts/dmm_provision.py``) does that, once,
+  ``get_models.py`` (or ``scripts/dmm_provision.py``) does that, once,
   outside ComfyUI.
 
 The global offline switch is deliberately NOT flipped at start: other packs in
@@ -41,6 +41,15 @@ from typing import Iterator, Optional
 from ._shared import env as dmm_env
 
 log = logging.getLogger("data_media_machine.hf_cache")
+
+_PACK = Path(__file__).resolve().parent.parent
+#: What to type in the ComfyUI folder to fetch the voice.
+GET_MODELS_COMMAND = "python custom_nodes/%s/get_models.py" % _PACK.name
+
+
+def exact_get_models_command(options: str = "") -> str:
+    """The same command with this computer's own Python and folder, for the log only."""
+    return ('"%s" "%s" %s' % (sys.executable, _PACK / "get_models.py", options)).rstrip()
 
 _UNSET = object()
 

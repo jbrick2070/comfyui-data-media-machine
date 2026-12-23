@@ -15,7 +15,7 @@ Honesty rules enforced here:
 from __future__ import annotations
 
 import io
-from datetime import datetime, timezone
+from datetime import datetime
 
 from . import camera_health, day, films, net, paths, place_scene, synthetic_still
 from .contracts import (CAMERA_LABEL, LIVE, MOVE_DRAW, MOVE_FILM, MOVE_MODEL, MOVE_ZOOM, SATELLITE_LABEL, SRC_CAMERA,
@@ -24,6 +24,7 @@ from .maptiles import MapUnavailable
 from .providers import base
 from .providers.cameras import (CAMERA_PROVIDERS, GIBS_CREDIT, GIBS_HOSTS, GIBS_LAYERS, cameras_near, gibs_day,
                                 gibs_url)
+from .sun import _zone
 
 ROLE_ORDER = ("street", "wide", "detail", "street", "detail", "street")
 DEFAULT_FRAMES = 97
@@ -32,12 +33,7 @@ STILL_W, STILL_H = 1664, 960
 
 
 def _local_time(loc: dict, t: float) -> datetime:
-    try:
-        from zoneinfo import ZoneInfo
-
-        return datetime.fromtimestamp(t, ZoneInfo(loc.get("timezone") or "UTC"))
-    except Exception:
-        return datetime.fromtimestamp(t, timezone.utc)
+    return datetime.fromtimestamp(t, _zone(loc.get("timezone") or "UTC"))
 
 
 def _time_of_day(weather: dict, local: datetime) -> str:

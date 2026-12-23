@@ -41,7 +41,7 @@ log = logging.getLogger("data_media_machine.llm")
 QWEN_REPO_ID = "Qwen/Qwen3.5-4B"
 REQUIRED_FILES = ("config.json", "tokenizer.json", "tokenizer_config.json",
                   "model.safetensors.index.json")
-PROVISION_COMMAND = "python scripts/dmm_provision.py"
+PROVISION_COMMAND = hf_cache.GET_MODELS_COMMAND + " --qwen"
 LEASE_TIMEOUT_S = 120.0
 #: Room for the attention cache and the CUDA context on top of the weights.
 CARD_HEADROOM_BYTES = 1024 ** 3

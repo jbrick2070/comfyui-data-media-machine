@@ -15,7 +15,8 @@ import enum
 
 #: What every missing-weight message tells the user to run. Nodes never
 #: download; provisioning is a separate, explicit step.
-PROVISION_HINT = "run `python scripts/dmm_provision.py` to fetch and verify the model files"
+PROVISION_HINT = ("run `python scripts/dmm_provision.py` to fetch and verify the model files "
+                  "(scripts/ is in the GitHub copy of this pack, not in the Manager install)")
 
 
 class EngineUsabilityReason(str, enum.Enum):

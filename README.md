@@ -1,16 +1,52 @@
-# Data Media Machine 4.0
+![Data Media Machine](assets/dmm_banner.jpg)
 
-Type a place anywhere on Earth and get a short narrated local report
-(usually 30 to 50 seconds): it opens on a globe that turns and zooms down to the
-place, then shows the last day there: real camera pictures where a public camera
-keeps them, satellite pictures from above, and the real streets drawn hour by hour.
-Kokoro reads the weather, air, sea, quakes, alerts, hazards and flights overhead.
-No AI video is used unless you pick it. Every data feed is free and needs no account or key.
-Everything runs locally once the models are on disk.
+# Data Media Machine
 
-**Status:** 4.0.0 alpha. Data, script, voice and assembly are tested offline
-in CI; the AI video lane and the Qwen rewrite still need a soak run on a real GPU
-(see "Checking a GPU" below). For the previous release, use v3.7 on `main`.
+**Type any place on Earth, press Run, and get a narrated video report about it.**
+
+![Five moments from finished reports](assets/dmm_preview.gif)
+
+A globe turns and zooms down to the place. Then you see its last day: road camera
+pictures played as a time-lapse where a public camera keeps them, satellite pictures
+from above, and the real streets and buildings drawn hour by hour with the real sun
+and weather. A voice reads the weather, air, sea, quakes, alerts, hazards and
+flights overhead. Reports run for about a minute.
+
+* **Anywhere.** A city, a village, `lat, lon` in the middle of the ocean, or turn on
+  `random_place` and be surprised.
+* **Free.** Public data feeds only. No account, no API key, nothing to pay.
+* **Light.** The default uses no AI video and needs no graphics card. The only model
+  it needs is a 340 MB voice.
+* **Honest.** Every shot says on screen what it is: real, drawn, or generated.
+* **Yours.** MIT license. Take it, change it, build on it.
+
+## Quick start
+
+1. Install **Data Media Machine** in ComfyUI Manager and restart ComfyUI. (Or clone
+   this repo into `custom_nodes/` and run `pip install -r requirements.txt` with
+   ComfyUI's Python.)
+2. Fetch the voice once, from the ComfyUI folder, with ComfyUI's Python:
+
+   ```
+   python custom_nodes/comfyui-data-media-machine/get_models.py
+   ```
+
+   If you skip this, DMM Voice stops and puts the exact command for your computer in
+   ComfyUI's log.
+3. Open `DMM_report_16gb` from ComfyUI's workflow templates, type a place in
+   DMM Locate, and press Run. The video lands in ComfyUI's output folder.
+
+## What has been tested
+
+4.0 is a full rebuild and new to other people's computers. So far:
+
+* Windows 11 with an RTX 5080 Laptop (16 GB): full reports in the default mode, and
+  AI video with LTX-2.5.
+* Windows 11, a clean ComfyUI with its own Python, set to use no graphics card: the
+  package installed, and two full reports took 65 and 70 seconds each.
+* Windows 11 with an RTX 4060 Laptop (8 GB): AI video on the `8gb_lite` tier.
+* Linux: the offline tests only, on every push, with Python 3.11 to 3.13.
+* Not tested yet: macOS, AMD cards, and the `24gb` tier.
 
 ## Nodes
 
@@ -49,41 +85,41 @@ Each shot says what it is, on screen, and these labels cannot be switched off:
 
 Assembly refuses to write a report if any non-camera shot lacks its label.
 
-## Install
+## Optional models
 
-1. Install the pack (ComfyUI Manager, or clone into `custom_nodes/`), then
-   `pip install -r requirements.txt` in ComfyUI's Python.
-2. Fetch the models once. The nodes never download anything; this script is the
-   only part of DMM that does:
+The default needs only the voice from the quick start. Two more are there if you
+want them. The nodes never download anything; you run a script once.
 
-   ```
-   python custom_nodes/comfyui-data-media-machine/scripts/dmm_provision.py --comfy-root . --no-video
-   ```
+**Smoother wording.** Qwen3.5-4B (about 9.3 GB) rewrites the script. It is kept only
+if every number survives unchanged. Without it the script comes from a template.
 
-   That fetches the voice and Qwen, which is all the default needs. For AI video,
-   use `--tier 16gb`, `--tier 24gb` or `--tier 8gb_lite` instead. Add `--no-llm` to skip
-   Qwen3.5-4B (the script then uses its template narration), and
-   `--verify-only` to check what is on disk. Models you already have are found
-   in `models/` and in every folder listed in ComfyUI's `extra_model_paths.yaml`,
-   and are not fetched again; Kokoro and Qwen are found in any of the usual
-   Hugging Face cache folders. If ComfyUI is started with
-   `--extra-model-paths-config FILE` (ComfyUI Desktop does this), pass the same
-   option here. Every file is pinned to a fixed
-   revision, size and SHA-256 and comes from an ungated Hugging Face repo, so
-   no token is needed. Video weights go into ComfyUI's `models/` folders; Kokoro
-   and Qwen go into the Hugging Face cache, so run it as the same user and with
-   the same `HF_HOME` as ComfyUI. `scripts/` is not in the Registry zip; take it
-   from the GitHub release or a clone.
+```
+python custom_nodes/comfyui-data-media-machine/get_models.py --qwen
+```
 
-Only for AI video:
+**AI video.** LTX models can animate the camera pictures. The script for these is in
+the GitHub copy of this repo, not in the Manager install:
+
+```
+python scripts/dmm_provision.py --comfy-root C:\ComfyUI --tier 16gb
+```
+
+Pick `--tier 16gb`, `--tier 24gb` or `--tier 8gb_lite`. Add `--no-llm` to skip Qwen,
+and `--verify-only` to check what is on disk. Models you already have in `models/`, or
+in a folder listed in `extra_model_paths.yaml`, are not fetched again. If ComfyUI is
+started with `--extra-model-paths-config FILE` (ComfyUI Desktop does this), pass the
+same option here.
+
+Both scripts take files from public Hugging Face repos, no token needed, at a fixed
+revision, and check each one against its SHA-256. The voice and Qwen go into the
+Hugging Face cache, so run them as the same user and with the same `HF_HOME` as
+ComfyUI. Video weights go into ComfyUI's `models/` folders.
 
 | Tier | Video model | Download | Notes |
 |---|---|---|---|
 | 16gb | LTX-2.5 Distilled, mix4x8 quant, 1664x960 | about 27 GB | RTX 4080/5080 class |
 | 24gb | LTX-2.5 Distilled, int8, 1664x960 | about 35 GB | RTX 4090/5090 class |
 | 8gb_lite | LTX-Video 0.9.8 2B distilled, 768x448 | about 16 GB | Qwen is off in the example graph; when on, ComfyUI shares it between the card and system RAM |
-
-Kokoro adds about 340 MB and Qwen3.5-4B about 9.3 GB.
 
 ## Video models
 
@@ -119,7 +155,7 @@ keep them if you publish a report.
 | Satellite | NASA GIBS / Worldview; GeoColor by CIRA / NOAA | public, credit requested |
 
 The flight feeds allow non-commercial use only. If you use DMM commercially,
-turn the flight lane off or arrange access with those services.
+turn `include_flights` off in DMM Gather or arrange access with those services.
 
 Models: LTX-2.5 and LTX-Video (Lightricks LTX license), Kokoro-82M
 (Apache-2.0), Qwen3.5-4B (Apache-2.0), T5-XXL (Apache-2.0). Check the LTX
@@ -150,7 +186,22 @@ It runs a camera city (Helsinki), a place with no camera feed (Nairobi) and
 open sea (0, -140), logs time and peak VRAM per stage, and checks each finished
 report. Per-stage logs are also in `user/__data_media_machine/runs/<run>/stages.json`.
 
+## How to help
+
+Take the code and run with it. If you would like to give something back, these would
+help most:
+
+* **Try your town** and open an issue with what looked wrong. The report's `.json`
+  file, next to the video, says which sources it used.
+* **Add cameras.** `dmm/providers/cameras.py` holds the camera feeds. A public feed
+  with clear reuse terms and no key is what is needed; most of the world has none yet.
+* **Test a computer from the "Not tested yet" list** and tell us how it went.
+* **Better drawing.** Trees, bridges and night lights in the drawn towns are simple.
+
+Small pull requests are welcome. Please run the tests first.
+
 ## Development
+
 
 ```
 python -m pip install pytest ruff pathspec -r requirements.txt
@@ -162,5 +213,9 @@ python -m pytest
 
 Tests run offline from recorded responses (`tests/fixtures/`); refresh them
 with `python scripts/dmm_probe.py --record`. `REQUIREMENTS.md` records what
-v3.7 did and what 4.0 keeps, reworks or drops. `legacy_v37/` holds the v3.7
-source for reference; it is not loaded and not shipped.
+v3.7 did and what 4.0 keeps, reworks or drops. `legacy_v37/` holds the old v3.7
+source for reference; it is not loaded and not in the Manager install.
+
+Pictures at the top: finished DMM reports. Camera pictures by Fintraffic /
+digitraffic.fi (CC BY 4.0), satellite pictures by NASA GIBS / Worldview and CIRA / NOAA,
+maps from OpenStreetMap contributors, OpenMapTiles and OpenFreeMap.

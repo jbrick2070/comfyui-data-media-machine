@@ -13,7 +13,7 @@ in order, in
 
 Each root must hold ``onnx/model.onnx`` and ``voices/<voice>.bin``. A file
 missing from all of them raises :class:`KokoroFilesMissing`, which names the
-file and the provisioning command, ``python scripts/dmm_provision.py``.
+file and the command that fetches it, ``get_models.py``.
 
 Library imports are lazy: importing this module costs the standard library.
 """
@@ -26,7 +26,7 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from .. import paths
+from .. import hf_cache, paths
 from ..contracts import Voice
 
 from . import backend as _kb
@@ -38,7 +38,6 @@ KOKORO_ONNX_REPO_ID = "onnx-community/Kokoro-82M-v1.0-ONNX"
 #: The pinned OTR revision of the ONNX repo (nodes/_otr_model_pins.py).
 KOKORO_ONNX_REVISION = "1939ad2a8e416c0acfeecc08a694d14ef25f2231"
 ONNX_MODEL_REL = "onnx/model.onnx"
-PROVISION_COMMAND = "python scripts/dmm_provision.py"
 _COMFY_MODEL_SUBDIR = ("TTS", "KokoroTTS")
 
 #: The 28 English Kokoro voices (American and British), as pinned by OTR.
@@ -64,8 +63,10 @@ class KokoroFilesMissing(FileNotFoundError):
         self.rel_file = rel_file
         where = ", ".join(paths.redact(str(p)) for p in searched) or "no model folder"
         super().__init__(
-            "Kokoro file %r was not found (looked in: %s). DMM never downloads from a "
-            "node; fetch the voice files once with: %s" % (rel_file, where, PROVISION_COMMAND))
+            "The voice is not on this computer yet (%s was not found in: %s). Fetch it once, "
+            "about 340 MB, with ComfyUI's Python: %s  The exact command for this computer is in "
+            "ComfyUI's log. Then press Run again." % (rel_file, where, hf_cache.GET_MODELS_COMMAND))
+        log.error("[DMM.voice] The voice is missing. To fetch it, run: %s", hf_cache.exact_get_models_command())
 
 
 def model_roots() -> list:
@@ -190,6 +191,6 @@ def speak(text: str, voice: str = DEFAULT_VOICE, speed: float = 1.0) -> Voice:
 
 __all__ = [
     "speak", "unload", "resolve_files", "model_roots", "KokoroFilesMissing",
-    "ENGLISH_VOICES", "DEFAULT_VOICE", "KOKORO_SAMPLE_RATE", "PROVISION_COMMAND",
+    "ENGLISH_VOICES", "DEFAULT_VOICE", "KOKORO_SAMPLE_RATE",
     "KOKORO_ONNX_REPO_ID", "KOKORO_ONNX_REVISION",
 ]

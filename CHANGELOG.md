@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.0.0a0
+## 4.0.0
 
 A rebuild of Data Media Machine. Any place on Earth, not only Los Angeles.
 
@@ -14,6 +14,9 @@ A rebuild of Data Media Machine. Any place on Earth, not only Los Angeles.
   administration and the City of Austin, with frame
   health checks. NASA GIBS satellite wide shots and drawn scenes fill the gaps,
   always labelled on screen.
+* Works from a ComfyUI Manager install: `get_models.py` in the pack's folder fetches
+  the voice, and ffmpeg and time zone data now come with the requirements. A new
+  Windows computer had shown every local time in UTC.
 * Fast by default: no AI video, no video model to download, and no GPU needed
   for the pictures. DMM Render's `video_model` starts on `fast (no AI)`; the AI
   models are still there to pick. Graphs saved before the picker get it too.

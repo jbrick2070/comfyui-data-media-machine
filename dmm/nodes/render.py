@@ -21,7 +21,7 @@ class DMMRender:
         "needs no video model and no GPU. The other choices animate the camera "
         "stills with AI: auto uses LTX-2.5 (1664x960) on 16gb and 24gb, and "
         "LTX-Video 0.9.8 2B (768x448) on 8gb_lite. Their files must already be on "
-        "disk: run `python scripts/dmm_provision.py` first."
+        "disk: run `python scripts/dmm_provision.py` from the GitHub copy first."
     )
 
     @classmethod

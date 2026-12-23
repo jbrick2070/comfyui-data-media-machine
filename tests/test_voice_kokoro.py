@@ -21,7 +21,7 @@ def test_speak_names_missing_model_and_provision_command(state):
         kokoro.speak("Hello there.", "af_heart", 1.0)
     message = str(info.value)
     assert "onnx/model.onnx" in message
-    assert "python scripts/dmm_provision.py" in message
+    assert "get_models.py" in message and "340 MB" in message
     assert str(state) not in message  # folders are redacted
 
 
@@ -32,7 +32,7 @@ def test_speak_names_missing_voice(state):
     with pytest.raises(kokoro.KokoroFilesMissing) as info:
         kokoro.speak("Hello there.", "bm_george", 1.0)
     assert "voices/bm_george.bin" in str(info.value)
-    assert "python scripts/dmm_provision.py" in str(info.value)
+    assert "get_models.py" in str(info.value)
 
 
 def test_voice_id_must_be_a_bare_name(state):

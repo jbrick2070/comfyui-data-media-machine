@@ -25,7 +25,7 @@ class DMMVoice:
     RETURN_TYPES = (T_VOICE,)
     RETURN_NAMES = ("voice",)
     DESCRIPTION = ("Voices the script's narration locally with Kokoro (ONNX, CPU or GPU). "
-                   "Model files are never downloaded here; run python scripts/dmm_provision.py once.")
+                   "The voice, about 340 MB, is never downloaded here; run get_models.py in this pack's folder once.")
 
     @classmethod
     def INPUT_TYPES(cls):
