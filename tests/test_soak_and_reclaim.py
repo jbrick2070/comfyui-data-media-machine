@@ -38,6 +38,10 @@ def test_flush_comfy_models_runs_in_required_order(monkeypatch):
     fake_comfy.model_management = fake_mm
     monkeypatch.setitem(sys.modules, "comfy", fake_comfy)
     monkeypatch.setitem(sys.modules, "comfy.model_management", fake_mm)
+    # A stand-in torch without a GPU: the check machines on GitHub have no torch.
+    fake_torch = types.ModuleType("torch")
+    fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
 
     rep = vram_levers.flush_comfy_models(reason="unit test")
     assert rep["reason"] == "unit test"
