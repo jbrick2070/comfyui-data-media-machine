@@ -171,3 +171,16 @@ def test_flights_can_be_turned_off_for_commercial_use(replay, state_dir):
     bundle, _summary = DMMGather().run(geo.locate("London, GB", allow_online=False), 30, include_flights=False)
     assert bundle["lanes"]["flights"]["status"] == UNAVAILABLE
     assert not any("Flight data" in c for c in bundle["credits"])
+
+
+def test_every_workflow_has_its_picture_in_the_template_browser():
+    """ComfyUI shows example_workflows/<name>.jpg on a square card, and an empty one without it."""
+    from PIL import Image
+
+    graphs = sorted((REPO / "example_workflows").glob("*.json"))
+    assert len(graphs) == 4
+    for graph in graphs:
+        picture = graph.with_suffix(".jpg")
+        with Image.open(picture) as img:
+            assert img.format == "JPEG" and img.size == (640, 640) and not img.getexif(), picture.name
+        assert picture.stat().st_size < 150_000, picture.name

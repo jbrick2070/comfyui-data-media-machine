@@ -21,6 +21,7 @@ import json
 import logging
 import os
 
+from .. import paths
 from .._shared import proc as otr_proc
 
 _LOG = logging.getLogger("DMM.video.wrapper_bridge")
@@ -808,7 +809,7 @@ def run_ffmpeg(cmd):
         raise GraphExecutionError(
             "ffmpeg failed rc=%s: %s"
             % (proc.returncode,
-               (proc.stderr or b"").decode("utf-8", "replace")[-400:]))
+               paths.redact((proc.stderr or b"").decode("utf-8", "replace"))[-400:]))
     return cmd
 
 
@@ -965,7 +966,7 @@ def encode_frames_to_silent_mp4(frames, out_path, fps, *, ffmpeg="ffmpeg",
     if proc.returncode != 0 or not os.path.exists(out_path):
         raise GraphExecutionError(
             "ffmpeg frame encode failed rc=%s: %s"
-            % (proc.returncode, (err or b"").decode("utf-8", "replace")[-400:]))
+            % (proc.returncode, paths.redact((err or b"").decode("utf-8", "replace"))[-400:]))
     return out_path, proven_frame_count(out_path, int(b), ffprobe=ffprobe)
 
 

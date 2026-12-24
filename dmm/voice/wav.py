@@ -44,6 +44,26 @@ def write_float_wav(path, samples, sample_rate: int) -> float:
     return frames / float(sample_rate)
 
 
+def read_float_wav(path):
+    """(samples, rate) of a file written by :func:`write_float_wav`, the first channel only."""
+    import numpy as np
+
+    with open(str(path), "rb") as fh:
+        raw = fh.read()
+    if raw[:4] != b"RIFF" or raw[8:16] != b"WAVEfmt " or struct.unpack("<H", raw[20:22])[0] != WAVE_FORMAT_IEEE_FLOAT:
+        raise ValueError("not a float WAV file")
+    channels, rate = struct.unpack("<HI", raw[22:28])
+    at = 12
+    while raw[at:at + 4] != b"data":
+        at += 8 + struct.unpack("<I", raw[at + 4:at + 8])[0]
+        if at + 8 > len(raw):
+            raise ValueError("no sound in the WAV file")
+    size = struct.unpack("<I", raw[at + 4:at + 8])[0]
+    if at + 8 + size > len(raw):
+        raise ValueError("the WAV file is cut off")
+    return np.frombuffer(raw[at + 8:at + 8 + size], dtype="<f4")[::channels], rate
+
+
 def wav_seconds(path):
     """Duration of a WAV file from its header, or None when it cannot be read.
     Walks the RIFF chunks, so any PCM or float WAV is read, not only ours."""

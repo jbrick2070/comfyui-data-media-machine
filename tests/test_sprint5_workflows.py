@@ -29,13 +29,13 @@ def test_shipped_workflows_are_current():
     assert _builder().main(["--check"]) == 0
 
 
-@pytest.mark.parametrize("tier", ["16gb", "24gb", "8gb_lite"])
-def test_workflow_links_and_widgets_match_the_nodes(tier):
+@pytest.mark.parametrize("kind", ["16gb", "24gb", "8gb_lite", "santa"])
+def test_workflow_links_and_widgets_match_the_nodes(kind):
     b = _builder()
     pack = b.load_pack()
-    wf = json.loads(b.target(tier).read_text(encoding="utf-8"))
+    wf = json.loads(b.target(kind).read_text(encoding="utf-8"))
     nodes = {n["id"]: n for n in wf["nodes"]}
-    assert wf["extra"]["dmm_tier"] == tier
+    assert wf["extra"]["dmm_tier"] == ("16gb" if kind == "santa" else kind)
     for link_id, src, src_slot, dst, dst_slot, ltype in wf["links"]:
         src_cls = pack.NODE_CLASS_MAPPINGS[nodes[src]["type"]]
         assert src_cls.RETURN_TYPES[src_slot] == ltype
@@ -57,6 +57,16 @@ def test_workflow_links_and_widgets_match_the_nodes(tier):
         assert values == [], node["type"]
     text = json.dumps(wf)
     assert ":\\\\" not in text and "/home/" not in text and "/Users/" not in text
+
+
+def test_the_santa_workflow_needs_nothing_but_the_voice():
+    b = _builder()
+    prompt = b.api_prompt(b.SANTA)
+    scene, script, render = (prompt[n]["inputs"] for n in ("3", "4", "5"))
+    assert prompt["1"]["inputs"]["place"] == "Helsinki, FI" and prompt["7"]["inputs"]["filename"] == "dmm_santa_report"
+    assert scene["santa_mode"] == "today" and scene["ai_pictures"] is False
+    assert script["llm_rewrite"] is False and render["video_model"] == b.FAST
+    assert all(b.api_prompt(tier)["3"]["inputs"]["santa_mode"] == "off" for tier in b.TIERS)
 
 
 def test_every_tier_renders_on_its_own_lane():

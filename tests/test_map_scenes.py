@@ -36,7 +36,9 @@ def test_every_opener_starts_on_the_same_view_and_ends_on_the_place():
     for lat, lon in ((64.1, -21.9), (-33.9, 151.2), (-12.0, 150.0), (12.0, -30.0)):   # the last two: opposite, same
         c = globe.camera_at(globe.OPENER_S, lat, lon, 1700.0)
         assert geo.haversine_km(c[0], c[1], lat, lon) < 0.01 and c[2] == pytest.approx(1700.0)
-        assert all(math.isfinite(v) for t in range(71) for v in globe.camera_at(t / 10, lat, lon, 1700.0))
+        path = [globe.camera_at(t / 10, lat, lon, 1700.0) for t in range(71)]
+        assert all(math.isfinite(v) for view in path for v in view)
+        assert all(min(lat, 12.0) - 1e-6 <= view[0] <= max(lat, 12.0) + 1e-6 for view in path)     # never over a pole
 
 
 @pytest.mark.parametrize("centre, land, sea", [
@@ -103,6 +105,81 @@ def test_drawn_scene_follows_the_weather_and_the_sun(replay_map):
     noon, midnight = mean({"cloud_pct": 0}, 12), mean({"cloud_pct": 0}, 0)
     assert midnight < noon * 0.6
     assert mean({"condition": "snow", "cloud_pct": 90}, 12) > mean({"condition": "rain", "cloud_pct": 90}, 12)
+
+
+def test_the_ground_is_as_white_as_the_snow_on_it(replay_map):
+    import numpy as np
+
+    from dmm import place_scene, synthetic_still
+
+    place = place_scene.load(*TIMBUKTU)
+    view = place_scene.view_for(place, "wide")
+
+    def ground(weather, hour):
+        img = place_scene.draw(place, view, {"cloud_pct": 20, **weather}, _utc(2026, 12, 22, hour, 0), (416, 240), supersample=1.0)
+        return np.asarray(img)[150:].astype(float).mean(axis=(0, 1))
+
+    bare, thin, deep = (ground({"snow_m": m}, 12).mean() for m in (0.0, 0.01, 0.2))
+    assert bare + 5 < thin < deep - 15
+    night = ground({"snow_m": 0.2}, 0)
+    assert night.mean() > ground({"snow_m": 0.0}, 0).mean() + 25 and night.max() < 200 and night[2] - night[0] < 60
+    assert synthetic_still.snow_cover({"condition": "light snow", "snow_m": 0.0}) == 0, "it falls, but does not stay"
+    assert synthetic_still.snow_cover({"condition": "light snow"}) == 1 and synthetic_still.snow_cover({"condition": "rain", "snow_m": None}) == 0
+
+
+@pytest.mark.parametrize("place, fine_one_answers, height, asked", [
+    ("New Orleans, US", True, 0.4, [12]), ("New Orleans, US", False, 16.0, [12, 9]),
+    ("Reykjavik, IS", True, 16.0, [9]), ("Ushuaia, AR", True, 0.4, [12])])
+def test_the_height_is_the_ground_and_not_the_rooftops(replay_map, monkeypatch, place, fine_one_answers, height, asked):
+    """Fine heights north of 60 degrees count from the ellipsoid, 66 m under the sea in Iceland."""
+    from dmm import globe, maptiles
+
+    levels = []
+
+    class Heights:
+        def __init__(self, _lat, _lon, z=9, reach=0.5):
+            levels.append(z)
+            if z == 12 and not fine_one_answers:
+                raise maptiles.MapUnavailable("busy")
+            self.height = 0.4 if z == 12 else 16.0
+
+        def at(self, *_a):
+            return self.height
+
+    monkeypatch.setattr(maptiles, "Elevation", Heights)
+    opener = globe.Opener(geo.locate(place, allow_online=False), replay_map, (416, 240))
+    assert opener.elevation == height and levels == asked and opener.credits.count(maptiles.DEM_CREDIT) == 1
+
+
+def test_no_height_is_shown_where_the_height_tiles_end(replay_map, monkeypatch):
+    from dmm import globe, maptiles
+
+    class Nowhere:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def at(self, *_a):
+            return float("nan")
+
+    monkeypatch.setattr(maptiles, "Elevation", Nowhere)
+    opener = globe.Opener(geo.locate("-90, 0", allow_online=False), replay_map, (416, 240))
+    assert opener.elevation is None and opener.frame(3.0, supersample=1.0).size == (416, 240)
+
+
+@pytest.mark.parametrize("country, metres, said", [
+    ("US", -86.0, "282 FT BELOW SEA LEVEL"), ("US", 1609.0, "5,279 FT ABOVE SEA LEVEL"), ("NL", -3.4, "3 M BELOW SEA LEVEL"),
+    ("NL", -0.7, "0 M ABOVE SEA LEVEL"), ("CH", 1822.0, "1,822 M ABOVE SEA LEVEL")])
+def test_the_opening_shows_the_height_of_the_place(replay_map, monkeypatch, country, metres, said):
+    from PIL import ImageDraw
+
+    from dmm import globe
+
+    written, text = [], ImageDraw.ImageDraw.text
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", lambda self, xy, words, *a, **k: (written.append(words), text(self, xy, words, *a, **k))[1])
+    opener = globe.Opener(dict(geo.locate("Timbuktu, ML", allow_online=False), country=country), replay_map, (416, 240))
+    opener.elevation = metres
+    opener.frame(3.0, supersample=1.0)
+    assert any(words.endswith(said) for words in written)
 
 
 def test_scene_source_uses_the_map_and_keeps_the_label(replay_map):
@@ -199,6 +276,26 @@ def test_sights_drop_offices_shops_and_letters_the_font_lacks():
     assert [n for n, _x, _y in _landmarks(rows, lambda p: p)] == ["City Museum", "Далёкий музей"]
 
 
+def test_the_best_known_sight_comes_first_and_a_station_is_called_one():
+    """OpenStreetMap has a "Wodworth Building" beside the Woolworth Building, which 40 languages know."""
+    import numpy as np
+
+    from dmm.place_scene import SIGHTS, _landmarks
+
+    def poi(name, cls, sub, x, languages=0):
+        more = {f"name:x{k}": name for k in range(languages)}
+        return (1, {"name": name, "name:latin": name, "class": cls, "subclass": sub, **more}, [np.array([[float(x), 0.0]])])
+
+    rows = [poi("Wodworth Building", "monument", "monument", 100), poi("Woolworth Building", "attraction", "attraction", 140, 40),
+            poi("Corner Museum", "museum", "museum", 300), poi("Little Shrine", "attraction", "attraction", 460, 2),
+            poi("Edinburgh Waverley", "railway", "station", 620, 12), poi("Gare de Lyon", "railway", "station", 780), poi("Parque", "railway", "subway", 940, 20)]
+    names = [n for n, _x, _y in _landmarks(rows, lambda p: p)]
+    assert names == ["Woolworth Building", "Edinburgh Waverley station", "Corner Museum", "Gare de Lyon", "Little Shrine"]
+    many = [poi(f"Museum {k}", "museum", "museum", 10, 0) for k in range(60)]
+    spread = iter(range(0, 60 * 140, 140))
+    assert len(_landmarks(many, lambda p: np.array([[next(spread) / 8.0, 0.0]]))) <= SIGHTS
+
+
 def test_font_has_accented_letters():
     from dmm.hud import _font
 
@@ -260,3 +357,33 @@ def test_land_never_fills_open_ocean_on_the_turning_globe(name, monkeypatch):
             if z > 0.2 and 1 < px < 318 and 1 < py < 182:
                 red, _, blue = img[int(py), int(px)]
                 assert blue > red, (name, round(float(second), 1))
+
+
+def test_a_run_of_numbers_in_a_tile_is_read_like_one_after_the_other():
+    from dmm import maptiles
+
+    values = [0, 1, 127, 128, 300, 2 ** 14, 2 ** 32 + 5, 7]
+    raw = b""
+    for v in values:
+        while v > 127:
+            raw += bytes([v & 127 | 128])
+            v >>= 7
+        raw += bytes([v])
+    assert maptiles._packed(raw) == values and maptiles._packed(b"") == []
+    with pytest.raises(IndexError):
+        maptiles._packed(raw + b"\x80")              # cut off in the middle of a number
+    with pytest.raises(ValueError):
+        maptiles._packed(b"\xff" * 12 + b"\x01")
+
+
+def test_outsides_and_holes_are_told_apart_in_one_go():
+    import numpy as np
+
+    from dmm import place_scene
+
+    square = np.array([[0.0, 0], [0, 4], [4, 4], [4, 0], [0, 0]])        # an outside goes clockwise with north up
+    triangle = np.array([[10.0, 0], [13, 0], [10, 3], [10, 0]])
+    rings, areas, middles = place_scene._rings([square, triangle, square + 100])
+    assert [r.shape for r in rings] == [(5, 2), (4, 2), (5, 2)] and np.array_equal(rings[1], triangle)
+    assert areas.tolist() == [-32, 9, -32]                               # twice the area
+    assert middles.tolist() == [[2, 2], [11, 1], [102, 102]]

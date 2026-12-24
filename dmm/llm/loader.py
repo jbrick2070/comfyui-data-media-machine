@@ -63,14 +63,34 @@ def _require_causal_lm_support() -> None:
     if any(MODEL_FOR_CAUSAL_LM_MAPPING_NAMES.get(kind) != "Qwen3_5ForCausalLM"
            for kind in ("qwen3_5", "qwen3_5_text")):
         raise ModelMissing(
-            "Qwen3.5-4B needs a transformers build with native Qwen3_5ForCausalLM "
-            "support for qwen3_5 and qwen3_5_text; this one has none")
+            "Qwen3.5-4B needs transformers 5.10.4 or newer (native Qwen3_5ForCausalLM); update it "
+            "with ComfyUI's Python: -m pip install \"transformers>=5.10.4,<6.0\"")
 
 
 def needs_offload(snapshot: Path, card_bytes: int) -> bool:
     """True when a card of ``card_bytes`` cannot hold the snapshot's weights."""
     weights = sum(f.stat().st_size for f in Path(snapshot).glob("*.safetensors"))
     return weights + CARD_HEADROOM_BYTES > card_bytes
+
+
+#: What a container may use, which psutil does not know: it reports the whole computer.
+CONTAINER_LIMITS = ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes")
+
+
+def _require_memory(snapshot: Path) -> None:
+    """Without a card the numbers take twice their size on disk, in system RAM."""
+    try:
+        import psutil
+
+        free = psutil.virtual_memory().available
+    except Exception:  # noqa: BLE001 -- cannot ask, so do not refuse
+        return
+    for limit in CONTAINER_LIMITS:
+        with contextlib.suppress(OSError, ValueError), open(limit, encoding="ascii") as told:      # no such file, or "max"
+            free = min(free, int(told.read()))
+    need = 2 * sum(f.stat().st_size for f in Path(snapshot).glob("*.safetensors")) + CARD_HEADROOM_BYTES
+    if free < need:
+        raise ModelMissing("without an NVIDIA card it needs %.0f GB of free memory, and %.0f GB are free" % (need / 1e9, free / 1e9))
 
 
 def _load_through_comfyui(snapshot: Path):
@@ -110,6 +130,8 @@ def load_llm(repo_id: str = QWEN_REPO_ID) -> dict:
         log.info("[DMM.llm] %s loaded through ComfyUI, shared between the card and system RAM", repo_id)
         return {"clip": clip, "tokenizer": tokenizer, "device": "cuda", "model_id": repo_id}
     _require_causal_lm_support()
+    if not on_cuda:
+        _require_memory(snapshot)
     device = "cuda" if on_cuda else "cpu"
     dtype = torch.bfloat16 if on_cuda else torch.float32
     with hf_cache.offline():

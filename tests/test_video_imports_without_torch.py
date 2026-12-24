@@ -25,6 +25,7 @@ MODULES = [
     "dmm._video.wan_shared",
     "dmm._video.wrapper_bridge",
     "dmm._video.vram_levers",
+    "dmm._video.ai_still",
     "dmm._video.eng_ltx25",
     "dmm._video.eng_ltx_8gb",
     "dmm._video.weights",

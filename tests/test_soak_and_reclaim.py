@@ -160,10 +160,10 @@ def test_soak_run_one_interrupts_on_deadline(monkeypatch):
         if path == "/prompt":
             return {"prompt_id": "deadbeef"}
         if path == "/interrupt":
-            posted.append("interrupt")
+            posted.append(body)
             return {}
         if path == "/queue":
-            return {"queue_running": []}
+            return {"queue_running": [] if posted else [[0, "deadbeef"]]}
         return {}
 
     clock = iter([0.0, 1.0, 99.0])
@@ -172,7 +172,7 @@ def test_soak_run_one_interrupts_on_deadline(monkeypatch):
     monkeypatch.setattr(soak.time, "sleep", lambda _s: None)
     res = soak.run_one(8188, {"7": {}}, timeout_s=5)
     assert res == {"ok": False, "error": "timed out after 5 s"}
-    assert posted == ["interrupt"]
+    assert posted == [{"prompt_id": "deadbeef"}]
 
 
 def _soak_with(monkeypatch, fake_call):

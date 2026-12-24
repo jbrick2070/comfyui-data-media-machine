@@ -18,13 +18,14 @@ import io
 from datetime import datetime
 from functools import partial
 
-from . import camera_health, day, films, net, paths, place_scene, synthetic_still
+from . import camera_health, day, films, geo, imagine, net, paths, place_scene, synthetic_still
 from .contracts import (CAMERA_LABEL, LIVE, MOVE_DRAW, MOVE_FILM, MOVE_MODEL, MOVE_ZOOM, SATELLITE_LABEL, SRC_CAMERA,
                         SRC_SATELLITE, SRC_SYNTHETIC, SYNTHETIC_LABEL, SYNTHETIC_LABELS, Bundle, Shot)
 from .maptiles import MapUnavailable
 from .providers import base
 from .providers.cameras import (CAMERA_PROVIDERS, GIBS_CREDIT, GIBS_HOSTS, GIBS_LAYERS, cameras_near, gibs_passes,
                                 gibs_urls)
+from .providers.feeds import rain_falls
 from .sun import _zone
 
 ROLE_ORDER = ("street", "wide", "detail", "street", "detail", "street")
@@ -79,7 +80,7 @@ def motion_prompt(role: str, weather: dict, tod: str, drives_on_left: bool = Fal
     front, back = (" with bright white headlights", " with red tail lights") if tod == "night" else ("", "")
     motion = [f"On the {oncoming} road, cars{front} approach from the distance and come closer to the camera",
               f"On the {leaving} road, cars{back} drive away into the distance"]
-    if any(w in cond for w in ("rain", "drizzle", "shower")):
+    if rain_falls(cond):
         motion.append("Rain falls steadily")
     if "snow" in cond:
         motion.append("Snow drifts down")
@@ -180,8 +181,10 @@ def _figure(santa: dict) -> dict:
 
 
 def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, use_satellite: bool = True,
-                  seed: int = 0, use_map: bool = True) -> tuple[list[Shot], list[str], list[str]]:
-    """Return (shots, credits owed, notes on what was tried)."""
+                  seed: int = 0, use_map: bool = True, ai_pictures: bool = False) -> tuple[list[Shot], list[str], list[str]]:
+    """Return (shots, credits owed, notes on what was tried). With ``ai_pictures`` a shot
+    without a real picture also carries a brief (:mod:`dmm.imagine`) for the render step,
+    and in Santa mode there is always at least one, so that the traveller is seen up close."""
     loc = bundle["location"]
     weather = (bundle["lanes"].get("weather") or {}).get("data") or {}
     marine = (bundle["lanes"].get("marine") or {}).get("data") or {}
@@ -206,6 +209,7 @@ def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, us
         notes.append("cameras switched off")
     place = None
     map_tried = not use_map
+    asked = len(roles)
     shots: list[Shot] = []
     for i, role in enumerate(roles):
         sid = f"s{i + 1:02d}"
@@ -218,7 +222,7 @@ def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, us
             for credit in (GIBS_CREDIT, films.GEOCOLOR_CREDIT if film and "GOES" in label else GIBS_CREDIT):
                 if credit not in credits:
                     credits.append(credit)
-        elif cams:
+        elif cams and i < asked:
             cam, frame, prov = cams.pop(0)
             img = camera_health.decode(frame.jpeg)
             kind = SRC_CAMERA
@@ -228,7 +232,7 @@ def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, us
                         "distance_km": cam.distance_km, "observed_at": frame.observed_at}
             prompt, motion = motion_prompt(role, weather, tod, prov.drives_on_left), MOVE_MODEL
             drawing = {"kind": "inset", "lat": loc["lat"], "lon": loc["lon"], "weather": weather, "marine": marine,
-                       "now": now, "seed": seed, "index": i, "timezone": loc.get("timezone") or "UTC"}
+                       "setting": geo.setting_of(loc), "now": now, "seed": seed, "index": i, "timezone": loc.get("timezone") or "UTC"}
             if santa:
                 drawing["santa"] = _figure(santa)
             credit = prov.credit_on(_local_time(loc, base.now()).strftime("%Y-%m-%d"))
@@ -246,21 +250,28 @@ def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, us
             if mapped:
                 img = place_scene.draw(place, place_scene.view_for(place, role, i), weather, base.now(), seed=seed + i)
             else:
-                img = synthetic_still.render(weather, seed=seed + i, marine=marine)
+                img = synthetic_still.render(weather, seed=seed + i, marine=marine, setting=geo.setting_of(loc))
             kind, label, cam_info = SRC_SYNTHETIC, SYNTHETIC_LABEL, {}
         still = _save_still(img, bundle.get("run_id", ""), sid)
-        # Only a camera shot goes to the video model. It invents weather and subjects in
-        # the others: heavy cloud over a city under a clear sky, houses on an empty sea.
+        # Only a camera shot goes to the video model as it is. It invents weather and subjects
+        # in the others: heavy cloud over a city under a clear sky, houses on an empty sea.
         if drawing:
             drawing["still_path"] = still
         shots.append(Shot(shot_id=sid, role=role, source_kind=kind, still_path=still, label=label,
                           camera=cam_info, prompt=prompt, frames=film[0]["frames"] if motion == MOVE_FILM else DEFAULT_FRAMES,
                           motion=motion, film=film[0] if motion == MOVE_FILM else {}, drawing=drawing))
+        if ai_pictures and santa and len(shots) == asked and all(s["source_kind"] != SRC_SYNTHETIC for s in shots):
+            roles.append("street")
     drawn = [s for s in shots if s["source_kind"] == SRC_SYNTHETIC]
     if drawn and day.covers(hours, now - day.DAY_S, now):
         job = {"kind": "town_day" if place is not None else "sky_day", "lat": loc["lat"], "lon": loc["lon"],
-               "hours": hours, "marine": marine, "start": now - day.DAY_S, "end": now, "seed": seed}
+               "hours": hours, "marine": marine, "setting": geo.setting_of(loc), "start": now - day.DAY_S, "end": now, "seed": seed}
         _share_the_day(drawn, dict(job, santa=_figure(santa)) if santa else job)
+    if ai_pictures:
+        for shot in drawn:
+            shot["ai"] = imagine.brief(bundle, place, now)
+        if drawn:
+            notes.append("made by AI in the render step: " + ", ".join(s["shot_id"] for s in drawn))
     validate_shots(shots)
     return shots, credits, notes
 

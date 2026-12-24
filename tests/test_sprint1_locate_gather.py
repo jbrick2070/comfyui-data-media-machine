@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -29,6 +30,15 @@ def test_locate_by_name_offline(text, name, country, tz):
     loc = geo.locate(text, allow_online=False)
     assert (loc["name"], loc["country"], loc["timezone"]) == (name, country, tz)
     assert loc["source"] == "geonames_bundled"
+
+
+@pytest.mark.parametrize("typed, name", [
+    ("Redford, US", "Redford"), ("San Sebastian, ES", "San Sebastián"), ("48.842, 2.297", "Paris"), ("44.42, 26.17", "Bucharest"),
+    ("Halle (Saale)", "Halle (Saale)"), ("Paris", "Paris"), ("47.41, 8.543", "Oerlikon")])
+def test_places_have_the_name_a_person_would_say(typed, name):
+    """The list has "Redford DUPLICATE OF https://...", "Sector 3" and "Paris 15 Vaugirard"."""
+    assert geo.locate(typed, allow_online=False)["name"] == name
+    assert not [p.name for p in geo.places() if re.search(r"http|/|Kreis", p.name)]
 
 
 def test_locate_coordinates_near_city_and_at_sea():
@@ -194,6 +204,34 @@ def test_net_refuses_private_addresses(monkeypatch):
         net.fetch("https://internal.example.org/", allowed_hosts=("internal.example.org",))
 
 
+@pytest.mark.parametrize("trouble", ["silence", "reset", "short", "half a gzip", "broken gzip"])
+def test_a_line_that_breaks_halfway_is_a_failed_fetch(monkeypatch, trouble):
+    """Everything that fetches knows what to do about a FetchError, and about nothing else."""
+    import gzip
+    import http.client
+
+    whole = gzip.compress(b"x" * 5000)
+
+    class Answer:
+        status, headers = 200, {"Content-Encoding": "gzip"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def read(self, _most):
+            if trouble in ("silence", "reset", "short"):
+                raise {"silence": TimeoutError("timed out"), "reset": ConnectionResetError(), "short": http.client.IncompleteRead(b"x")}[trouble]
+            return whole[:-12] if trouble == "half a gzip" else whole[:12] + b"\xff" * 9 + whole[21:]
+
+    monkeypatch.setattr(net, "_check_address", lambda host: None)
+    monkeypatch.setattr(net._OPENER, "open", lambda req, timeout: Answer())
+    with pytest.raises(net.FetchError):
+        net.fetch("https://api.open-meteo.com/v1/forecast", allowed_hosts=("api.open-meteo.com",))
+
+
 def test_every_adapter_declares_hosts_and_urls_stay_on_them():
     import urllib.parse
 
@@ -220,3 +258,43 @@ def test_locate_and_gather_nodes(replay, state_dir):
     assert saved["location"]["name"] == "Helsinki"
     raw = json.dumps(saved)
     assert str(state_dir) not in raw
+
+
+@pytest.mark.parametrize("spot, setting, name", [
+    ("23.5, 11", "land", "23.50°N 11.00°E"), ("-90, 0", "land", "90.00°S 0.00°E"), ("42.5, 105", "land", "Near Dalandzadgad"),
+    ("0, -160", "water", "0.00°N 160.00°W"), ("42, 51", "water", "Open water near Buzovna"), ("47.5, -88", "water", "Open water near Marquette"),
+    ("48.85, 2.35", "town", None), ("33.8, -118.55", "water", "Open water near Hermosa Beach"), ("25.79, -80.13", "town", "Miami Beach"),
+])
+def test_coordinates_far_from_towns_are_land_or_water(spot, setting, name):
+    loc = geo.locate(spot, allow_online=False)
+    assert loc["setting"] == geo.setting_of(loc) == setting and name in (None, loc["name"])
+
+
+def test_a_location_from_an_older_version_still_has_a_setting():
+    assert geo.setting_of({"country": "FR"}) == geo.TOWN and geo.setting_of({"country": ""}) == geo.WATER
+
+
+@pytest.mark.parametrize("setting, sea", [("water", True), ("land", False)])
+def test_no_invented_town_far_from_any(setting, sea):
+    import numpy as np
+
+    from dmm import synthetic_still
+
+    weather = {"cloud_pct": 40, "condition": "cloudy", "is_day": True}
+    plain = np.asarray(synthetic_still.scene(weather, "day_clear", 10.0, 10.0, 1797940800.0, (416, 240), setting=setting)).astype(int)
+    town = np.asarray(synthetic_still.scene(weather, "day_clear", 10.0, 10.0, 1797940800.0, (416, 240))).astype(int)
+    low = plain[170:].mean(axis=(0, 1))
+    assert (low[2] > low[0] + 20) == sea and np.abs(plain - town).mean() > 5
+    picture = np.asarray(synthetic_still.render(weather, setting=setting).resize((416, 240))).astype(int)[200:].mean(axis=(0, 1))
+    assert (picture[2] > picture[0] + 20) == sea
+
+
+@pytest.mark.parametrize(("code", "words"), [
+    ("-RA", "light rain"), ("RA BR", "rain"), ("+SHRA", "heavy showers"), ("-SHSN", "light snow showers"), ("+TSRA", "thunderstorm"),
+    ("-FZDZ", "light freezing drizzle"), ("FZFG", "fog"), ("BR", "mist"), ("VCSH", "no weather reported"), ("VCTS -RA", "light rain"),
+    ("", "no weather reported"), (None, "no weather reported")])
+def test_an_airport_report_is_put_into_words(code, words):
+    from dmm.providers import feeds
+
+    assert feeds.metar_condition(code) == words
+    assert feeds.rain_falls(words) == (words not in ("light snow showers", "fog", "mist", "no weather reported"))

@@ -271,8 +271,8 @@ def animal(kind: str, stride: float, flying: bool = True, collar=(176, 34, 38), 
 
 
 def kangaroo(stride: float, collar=(176, 34, 38), fine: float = 1.0) -> Mesh:
-    """A white kangaroo in mid hop."""
-    coat, light, n = (226, 218, 206), (246, 242, 234), max(5, round(9 * fine))
+    """A kangaroo in mid hop."""
+    coat, light, n = (172, 116, 80), (222, 188, 154), max(5, round(9 * fine))
     wave = 0.0 if stride is None else 2 * math.pi * stride
     kick = 0.45 * math.sin(wave)
     parts = [tube([(-0.42, 0, 0.62), (-0.18, 0, 0.72), (0.12, 0, 0.98), (0.30, 0, 1.24), (0.40, 0, 1.44)],
@@ -519,10 +519,10 @@ def _pulled(look: dict, team: list, stride: float, fine: float, arms: float) -> 
         parts.append(moved(beast, (forward, left, 0.10 + bob)))
         tall = 1.30 if kind == "kangaroo" else ANIMALS[kind]["leg"] + ANIMALS[kind]["thick"] * 1.3
         heads.append((forward + 0.35, left * 0.9, tall + 0.10 + bob))
-    if look.get("scarf"):
+    if look.get("unpacked"):
         kind, forward, left, phase, _extra = max(team, key=lambda one: one[1])
         at, radius, axis = _neck(kind)
-        parts.append(moved(_scarf(at, radius, axis, wave), (forward, left, 0.10 + 0.07 * math.sin(_wave(stride, phase)))))
+        parts.append(moved(_last_present(look, at, radius, axis, wave), (forward, left, 0.10 + 0.07 * math.sin(_wave(stride, phase)))))
     parts += _reins(heads[:4], (0.42, 0.0, 1.22))
     front = max(t[1] for t in team)
     parts.append(tube([(1.3, 0, 0.62), (front, 0, 0.86)], [0.02, 0.02], LEATHER, n=5))
@@ -533,14 +533,14 @@ def _rider(look: dict, kind: str, stride: float, fine: float, arms: float, extra
     """Someone on horse, donkey or camel."""
     a, wave = ANIMALS[kind], _wave(stride)
     back = a["leg"] + a["thick"] * 1.72 + (0.30 if a.get("hump") else 0.0)
-    scarf = [_scarf(*_neck(kind), wave)] if look.get("scarf") else []
+    present = [_last_present(look, *_neck(kind), wave)] if look.get("unpacked") else []
     cloth = look.get("saddle", (150, 34, 40))
     parts = [animal(kind, stride, flying=False, fine=fine, **(extra or {})),
              ball((-0.04, 0, back - 0.14), (0.36, a["thick"] * 1.16, 0.20), cloth, n=12),
              moved(person(look, "ride", wave, fine, arms), (-0.06, 0, back + 0.02 + 0.03 * math.sin(wave)), 1.10)]
     if look.get("sack", True):
         parts.append(moved(join(_presents((0, 0, 0), fine)), (-0.52, 0, back - 0.14), 0.62))
-    parts += scarf + _lantern((a["half"] * 0.6, -a["thick"] * 1.15, back - 0.05), 0.20)
+    parts += present + _lantern((a["half"] * 0.6, -a["thick"] * 1.15, back - 0.05), 0.20)
     parts += _reins([(a["half"] + a["neck"][0] * 0.9, side * 0.10, a["leg"] + a["thick"] + a["neck"][1]) for side in (-1, 1)], (0.44, 0, back + 0.44))
     return join(parts)
 
@@ -560,8 +560,8 @@ def _broom(look: dict, stride: float, fine: float, arms: float) -> Mesh:
     parts.append(moved(person(look, "ride", wave, fine, arms), (0.05, 0, 0.98 + 0.02 * math.sin(wave)), 1.12))
     parts.append(moved(join(_presents((0, 0, 0), fine)), (-0.42, 0, 0.98), 0.60))
     parts += _lantern((1.32, 0, 1.095), 0.16)
-    if look.get("scarf"):
-        parts.append(_scarf((-1.02, 0, 0.90), 0.185, (1, 0, 0), wave))
+    if look.get("unpacked"):
+        parts.append(_last_present(look, (-1.02, 0, 0.90), 0.185, (1, 0, 0), wave))
     return join(parts)
 
 
@@ -570,6 +570,60 @@ def _lantern(hook, drop: float, size: float = 0.075) -> list:
     x, y, z = hook
     return [tube([(x, y, z), (x, y, z - drop + size)], [0.012, 0.012], GOLD, n=5, up=(1, 0, 0)),
             ring((x, y, z - drop + size), size * 0.5, size * 0.16, GOLD, n=8), ball((x, y, z - drop), size, LANTERN, 1.0, n=9)]
+
+
+def _last_present(look: dict, at, radius: float, axis, wave: float) -> Mesh:
+    """What was in the last parcel, round a neck (see ``santa.PRESENTS``)."""
+    return {"wreath": _wreath, "bells": _bells}.get(look.get("present"), _scarf)(at, radius, axis, wave)
+
+
+def _round(at, radius: float, axis, count: int, first: float = 0.0) -> list:
+    """``count`` places on a hoop, as (place, the way outwards)."""
+    import numpy as np
+
+    axis = np.asarray(axis, float) / np.linalg.norm(axis)
+    down = np.array([0.0, 0.0, -1.0]) if abs(axis[2]) < 0.95 else np.array([1.0, 0.0, 0.0])
+    down = down - axis * (down @ axis)
+    down /= np.linalg.norm(down)
+    side = np.cross(axis, down)
+    out = [math.cos(a) * down + math.sin(a) * side for a in (first + 2 * math.pi * k / count for k in range(count))]
+    return [(np.asarray(at, float) + radius * way, way) for way in out]
+
+
+def _wreath(at, radius: float, axis, wave: float) -> Mesh:
+    """Fir twigs with red berries, and a red bow with two ends in the wind."""
+    import numpy as np
+
+    red, axis = (212, 40, 48), np.asarray(axis, float) / np.linalg.norm(axis)
+    wide = radius * 1.30
+    parts = [ring(at, wide, 0.085, (40, 104, 58), axis=axis, n=20)]
+    for k, (place, out) in enumerate(_round(at, wide, axis, 22)):
+        tip = place + 0.13 * out + (0.10 if k % 2 else -0.10) * axis
+        parts.append(tube([place, tip], [0.050, 0.008], ((62, 138, 76), (48, 118, 66))[k % 2], n=5, up=(0.3, 1, 0.2)))
+    parts += [ball(place + 0.085 * out, 0.042, red, n=7) for place, out in _round(at, wide, axis, 7, 0.45)]
+    knot, out = _round(at, wide + 0.09, axis, 1)[0]
+    side = np.cross(axis, out)
+    parts.append(ball(knot, 0.060, red, n=8))
+    for s in (-1, 1):
+        loop = [knot, knot + 0.17 * s * side - 0.09 * out, knot + 0.27 * s * side + 0.01 * out, knot + 0.15 * s * side + 0.07 * out, knot]
+        parts.append(tube(loop, [(0.026, 0.055)] * 5, red, n=6, up=axis, smooth=14))
+        u = np.linspace(0, 1, 9)[:, None]
+        end = knot + 0.42 * u * out + s * 0.14 * u * side + np.array([-0.30, 0, 0]) * u ** 2 + 0.05 * u * np.sin(6 * u - wave + s) * side
+        parts.append(tube(end, np.column_stack([np.full(9, 0.014), np.full(9, 0.050)]), red, n=6, up=axis))
+    return join(parts)
+
+
+def _bells(at, radius: float, axis, wave: float) -> Mesh:
+    """A red band with small golden bells that swing."""
+    import numpy as np
+
+    axis = np.asarray(axis, float) / np.linalg.norm(axis)
+    parts = [ring(at, radius * 1.10, 0.050, (196, 36, 44), axis=axis, n=20),
+             ring(np.asarray(at, float) + 0.052 * axis, radius * 1.10, 0.016, GOLD, axis=axis, n=20)]
+    for k, (place, out) in enumerate(_round(at, radius * 1.10 + 0.05, axis, 9)):
+        middle = place + 0.085 * out + 0.035 * math.sin(1.0 * wave + 1.9 * k) * axis
+        parts += [ball(middle, 0.078, GOLD, 0.45, n=9), ball(middle + 0.070 * out, 0.022, (92, 62, 20), n=6)]
+    return join(parts)
 
 
 def _scarf(at, radius: float, axis, wave: float) -> Mesh:
@@ -595,7 +649,7 @@ def _scarf(at, radius: float, axis, wave: float) -> Mesh:
 
 
 def _neck(kind: str) -> tuple:
-    """Where a scarf goes on an animal: (place, radius, axis)."""
+    """Where the last present goes on an animal: (place, radius, axis)."""
     if kind == "kangaroo":
         return (0.36, 0, 1.36), 0.13, (0.4, 0, 0.9)
     a = ANIMALS[kind]
@@ -625,14 +679,14 @@ def _canoe(look: dict, stride: float, fine: float, arms: float) -> Mesh:
     parts += [moved(person(dict(look, boots=False), "sit", wave, fine, arms), (0.05, 0, 0.58), 1.12), *_presents((-0.95, 0, 0.36), fine),
               tube([(2.10, 0, 0.84), (2.16, 0, 1.20), (2.34, 0, 1.36), (2.46, 0, 1.30)], [0.02] * 4, wood, n=6, up=(0, 1, 0), smooth=8),
               *_lantern((2.46, 0, 1.30), 0.17)]
-    if look.get("scarf"):
-        parts.append(_scarf((2.02, 0, 0.82), 0.17, (1, 0, 0.25), wave))
+    if look.get("unpacked"):
+        parts.append(_last_present(look, (2.02, 0, 0.82), 0.17, (1, 0, 0.25), wave))
     return join(parts)
 
 
 def _procession(look: dict, stride: float, fine: float, arms: float, kinds: tuple = ("camel",) * 3) -> Mesh:
     """Three riders in a row, each with his own clothes."""
-    three = [dict(look, **change, scarf=look.get("scarf") and i == 0) for i, change in enumerate(look["file"])]
+    three = [dict(look, **change, unpacked=look.get("unpacked") and i == 0) for i, change in enumerate(look["file"])]
     return join([moved(_rider(who, kind, _later(stride, 0.3 * i), fine, arms if i == 0 else 0.0, {"collar": who.get("saddle")}), (3.6 - 3.6 * i, 0.5 * (-1) ** i, 0))
                  for i, (who, kind) in enumerate(zip(three, kinds))])
 
@@ -649,14 +703,14 @@ def _walkers(look: dict, stride: float, fine: float, arms: float) -> Mesh:
             body += _little_tree((0.62, -0.26, 0.98))
         elif i == 0:
             body += _lantern((0.62, 0.20, 1.12), 0.24)
-        if look.get("scarf") and i == len(file) - 1:
-            body.append(_scarf((0.02, 0, 1.30), 0.15, (0, 0, 1), wave))
+        if look.get("unpacked") and i == len(file) - 1 and not look.get("beside"):       # else it is for the animal
+            body.append(_last_present(look, (0.02, 0, 1.30), 0.15, (0, 0, 1), wave))
         parts.append(moved(join(body), (0.62 * (len(file) - 1) - 1.25 * i, 0.22 * (-1) ** i if len(file) > 1 else 0, hop), look.get("tall", 1.0)))
     if look.get("beside"):
         kind = look["beside"]
         beast = [animal(kind, stride, flying=False, fine=fine), moved(join(_presents((0, 0, 0), fine)), (-0.05, 0, ANIMALS[kind]["leg"] + ANIMALS[kind]["thick"] * 1.3), 0.7)]
-        if look.get("scarf"):
-            beast.append(_scarf(*_neck(kind), wave))
+        if look.get("unpacked"):
+            beast.append(_last_present(look, *_neck(kind), wave))
         parts.append(moved(join(beast), (0.15, 1.0, 0)))
     return join(parts)
 
@@ -678,8 +732,8 @@ def _lone_camel(look: dict, stride: float, fine: float, arms: float) -> Mesh:
     parts = [animal("camel", stride, flying=False, fine=fine, collar=(168, 48, 60)), ball((-0.04, 0, back), (0.40, a["thick"] * 1.2, 0.24), (52, 104, 140), n=12)]
     parts += [moved(join(_presents((0, 0, 0), fine)), (-0.05, side * 0.42, back - 0.52), 0.66) for side in (-1, 1)]
     parts += _lantern((a["half"] + 0.32, 0, a["leg"] + 0.42), 0.18)
-    if look.get("scarf"):
-        parts.append(_scarf(*_neck("camel"), wave))
+    if look.get("unpacked"):
+        parts.append(_last_present(look, *_neck("camel"), wave))
     return moved(join(parts), scale=0.82)
 
 
@@ -696,8 +750,8 @@ def _bell(look: dict, stride: float, fine: float, arms: float) -> Mesh:
         z = 1.0 + 0.16 * math.sin(wave - i * 1.2)
         parcel = [box((0, 0, 0), (s, s, s), colour), box((0, 0, 0), (s * 1.04, s * 0.18, s * 1.04), bow), box((0, 0, 0), (s * 0.18, s * 1.04, s * 1.04), bow)]
         parts.append(moved(join(parcel), (x, 0.24 * (-1) ** i, z), turn=0.4 * i + 0.3 * math.sin(wave + i), roll=0.2 * math.sin(wave + i)))
-    if look.get("scarf"):
-        parts.append(_scarf((1.2, 0, 1.86), 0.15, (0, 0, 1), wave))
+    if look.get("unpacked"):
+        parts.append(_last_present(look, (1.2, 0, 1.86), 0.15, (0, 0, 1), wave))
     return join(parts)
 
 

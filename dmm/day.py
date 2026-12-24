@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from . import paths
 from .contracts import DAY_MAP_LABEL, DAY_MAP_SANTA_LABEL, DAY_SKY_LABEL, DAY_SKY_SANTA_LABEL
+from .geo import TOWN
 
 DAY_S = 86400.0
 #: Pictures in a drawn day, shared between the shots that show it.
@@ -41,15 +42,15 @@ def weather_at(hours: dict, t: float) -> dict:
     if not times:
         return {}
 
-    def value(name):
+    def value(name, digits=1):
         pairs = [(a, b) for a, b in zip(times, hours.get(name) or []) if b is not None]
-        return round(float(np.interp(t, *zip(*pairs))), 1) if pairs else None
+        return round(float(np.interp(t, *zip(*pairs))), digits) if pairs else None
 
     codes = hours.get("code") or []
-    nearest = min(range(len(times)), key=lambda i: abs(times[i] - t))
+    nearest = min(range(len(times)), key=lambda i: (abs(times[i] - t), -times[i]))      # at half past, the hour to come
     code = codes[nearest] if nearest < len(codes) else None
     out = {name: value(name) for name in ("temp_c", "humidity_pct", "cloud_pct", "wind_kmh")}
-    return dict(out, code=code, condition=WMO_CODES.get(code, ""))
+    return dict(out, snow_m=value("snow_m", 3), code=code, condition=WMO_CODES.get(code, ""))
 
 
 def _skies(lat: float, lon: float, hours: dict, t: float) -> dict[str, float]:
@@ -116,7 +117,8 @@ def _day_painter(job: dict):
         weather, phase, drift = weather_at(hours, t), i * 0.08, u * DRIFT
         if place is None:
             return _blend(_skies(lat, lon, hours, t), lambda key: synthetic_still.scene(
-                weather, key, lat, lon, t, size, seed=job["seed"], marine=job.get("marine"), drift=drift, phase=phase))
+                weather, key, lat, lon, t, size, seed=job["seed"], marine=job.get("marine"), drift=drift, phase=phase,
+                setting=job.get("setting", TOWN)))
         return _blend(_skies(lat, lon, hours, t), lambda key: place_scene.draw(
             place, view, weather, t, size, seed=job["seed"], phase=phase, supersample=1.0, key=key, drift=drift))
 
@@ -150,7 +152,7 @@ def _inset_painter(job: dict):
             alt, _ = sun_position(job["lat"], job["lon"], now)
             key = synthetic_still._sky_key(alt > -6, weather.get("cloud_pct"), weather.get("condition") or "", -6 < alt < 7)
             img = synthetic_still.scene(weather, key, job["lat"], job["lon"], now, size, seed=job["seed"],
-                                        marine=job.get("marine"), drift=phase * 0.02, phase=phase)
+                                        marine=job.get("marine"), drift=phase * 0.02, phase=phase, setting=job.get("setting", TOWN))
         else:
             view = place_scene.view_for(place, "wide", job["index"], turn=SWING * (v - 0.5))
             img = place_scene.draw(place, view, weather, now, size, seed=job["seed"], phase=phase, supersample=1.0,

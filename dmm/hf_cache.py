@@ -23,7 +23,7 @@ Candidate order for HF_HOME, first qualifier wins (as in OTR):
 1. Windows ``HKCU\\Environment\\HF_HOME`` when it fits the room.
 2. Process ``HF_HUB_CACHE``, then ``HUGGINGFACE_HUB_CACHE``, same rule.
 3. ``<comfy>/models/huggingface`` when not Windows, or it fits, or
-   ``LongPathsEnabled=1``.
+   ``LongPathsEnabled=1``, and a write probe succeeds.
 4. The user cache (``XDG_CACHE_HOME`` or ``~/.cache``, plus ``huggingface``)
    when it fits and a write probe succeeds.
 5. None (leave HF_HOME unset).
@@ -33,6 +33,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -47,9 +48,17 @@ _PACK = Path(__file__).resolve().parent.parent
 GET_MODELS_COMMAND = "python custom_nodes/%s/get_models.py" % _PACK.name
 
 
-def exact_get_models_command(options: str = "") -> str:
+def command_line(*parts: str) -> str:
+    """A command to paste. Quotes only where they are needed: PowerShell takes a
+    quoted program for a piece of text, unless an ampersand stands before it."""
+    line = " ".join(str(p) if re.fullmatch(r"[\w:\\/.,+=-]+", str(p)) else '"%s"' % p for p in parts)
+    return "& " + line if sys.platform == "win32" and line.startswith('"') else line
+
+
+def exact_get_models_command(*options: str) -> str:
     """The same command with this computer's own Python and folder, for the log only."""
-    return ('"%s" "%s" %s' % (sys.executable, _PACK / "get_models.py", options)).rstrip()
+    return command_line(sys.executable, _PACK / "get_models.py", *options)
+
 
 _UNSET = object()
 
@@ -130,8 +139,12 @@ def _comfy_models_adjacent() -> str:
 
         return os.path.join(folder_paths.models_dir, "huggingface")
     except Exception:  # noqa: BLE001 -- outside ComfyUI
-        comfy = Path(__file__).resolve().parents[3]
-        return str(comfy / "models" / "huggingface")
+        return _models_beside(Path(__file__).resolve())
+
+
+def _models_beside(here: Path) -> str:
+    """``<comfy>/models/huggingface`` for this file at custom_nodes/<pack>/dmm/hf_cache.py."""
+    return str(here.parents[min(3, len(here.parents) - 1)] / "models" / "huggingface")
 
 
 def choose_hf_home(
@@ -189,8 +202,11 @@ def choose_hf_home(
         refuse(value, "%s is longer than the %d-character room" % (label, room))
 
     if platform != "win32" or fits(models_adjacent) or long_paths_enabled:
-        return models_adjacent
-    refuse(models_adjacent, "longer than the %d-character room and LongPathsEnabled is off" % room)
+        if write_probe(models_adjacent):
+            return models_adjacent
+        refuse(models_adjacent, "write probe failed")
+    else:
+        refuse(models_adjacent, "longer than the %d-character room and LongPathsEnabled is off" % room)
 
     if not fits(user_cache):
         refuse(user_cache, "longer than the %d-character room" % room)
@@ -242,6 +258,11 @@ def hub_cache_dirs() -> list[Path]:
     if home:
         dirs.append(Path(os.path.expanduser(home)) / "hub")
     dirs.append(Path(_user_hf_cache()) / "hub")
+    # get_models.py chooses a home for its own process only: ComfyUI's models folder, as a rule.
+    # Its pack may be a link into another folder, so both ways to that folder count.
+    chosen = [_registry_hf_home() if sys.platform == "win32" else None, _comfy_models_adjacent(), _models_beside(Path(__file__).resolve()),
+              _models_beside(Path(os.path.abspath(__file__)))]
+    dirs += [Path(home) / "hub" for home in chosen if home]
     return list(dict.fromkeys(dirs))
 
 

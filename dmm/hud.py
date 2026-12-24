@@ -148,12 +148,13 @@ def burn_overlays(clips: list[Clip], bundle: dict | None = None, now: float | No
     top, strip = data_lines(bundle, now) if bundle else ("", "")
     credits = " · ".join(bundle.get("credits", [])) if bundle else ""
     ff = _ffmpeg()
-    out_dir = paths.sub_dir("clips_hud")
 
     def finish(i: int, clip: Clip) -> Clip:
         if clip["source_kind"] != SRC_CAMERA and not clip.get("label"):
             raise ValueError(f"clip {clip['shot_id']} is not a camera shot and has no label")
         src = paths.from_rel(clip["mp4_path"])
+        home = src.parent.name                    # each report has a folder of its own
+        out_dir = paths.sub_dir("clips_hud", *([home] if home != "clips" else []))
         size = _video_size(src)
         png = out_dir / f"{Path(src).stem}_hud.png"
         last = i == len(clips) - 1

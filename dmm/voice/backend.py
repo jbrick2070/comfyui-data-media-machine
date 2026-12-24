@@ -32,9 +32,17 @@ import hashlib
 import logging
 import os
 import re
+import sys
+import unicodedata
 from pathlib import Path
 
+from .names import phonemes
+
 log = logging.getLogger("data_media_machine.voice")
+
+#: Part of the name of a stored narration; raise it when names are read differently or
+#: the voice gets another loudness, so that an older reading is not used again.
+READING = 3
 
 SAMPLE_RATE = 24000
 
@@ -64,7 +72,8 @@ VOICE_ELEMENTS = 510 * 256
 _NPZ_PREFIX = "voices."
 _NPZ_SUFFIX = ".npz"
 
-INSTALL_HINT = "install the kokoro-onnx package (it brings onnxruntime and espeak-ng)"
+INSTALL_HINT = ("install the kokoro-onnx package (it brings onnxruntime and espeak-ng)" if sys.version_info < (3, 14) else
+                "it has no version for Python 3.14 yet, so run ComfyUI with Python 3.10 to 3.13")
 
 
 class BackendUnavailable(RuntimeError):
@@ -97,6 +106,14 @@ def kpipeline_chunks(graphemes: str) -> list:
         chunks = [graphemes[i:i + KPIPELINE_CHUNK_CHARS]
                   for i in range(0, len(graphemes), KPIPELINE_CHUNK_CHARS)]
     return chunks
+
+
+def speakable(text: str) -> str:
+    """The text as the voice should get it. Letters such as the last one of "Hu\u1ebf" are
+    spelled out by espeak ("letter one E B F"), so they lose their marks; \u00e9, \u00f1, \u0142
+    and the like are read as they are."""
+    return "".join("".join(p for p in unicodedata.normalize("NFD", c) if not unicodedata.combining(p))
+                   if "\u1e00" <= c <= "\u1eff" else c for c in unicodedata.normalize("NFC", text))
 
 
 def text_chunks(text: str) -> list:
@@ -265,10 +282,16 @@ class OnnxKokoroBackend:
                 "unreadable when the table was built)" % voice_id)
         gap = np.zeros(int(SAMPLE_RATE * CHUNK_GAP_S), dtype=np.float32)
         segments = []
+        lang = lang_for_voice(voice_id)
+
+        def sounds(words: str) -> str:
+            return self._kokoro.tokenizer.phonemize(speakable(words), lang)
+
         for chunk in text_chunks(text):
+            said = phonemes(chunk, sounds)
             samples, rate = self._kokoro.create(
-                chunk, voice=voice_id, speed=float(speed), lang=lang_for_voice(voice_id),
-                **ONNX_CREATE_KWARGS)
+                said or speakable(chunk), voice=voice_id, speed=float(speed), lang=lang,
+                is_phonemes=bool(said), **ONNX_CREATE_KWARGS)
             if int(rate) != SAMPLE_RATE:
                 raise RuntimeError("kokoro-onnx returned %r Hz, expected %d" % (rate, SAMPLE_RATE))
             if segments:

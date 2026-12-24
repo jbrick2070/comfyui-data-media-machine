@@ -6,8 +6,8 @@ refuse on any mismatch that would mislead a viewer.
 """
 from __future__ import annotations
 
-from .contracts import (CAMERA_LABELS, MAP_LABELS, SATELLITE_LABEL, SRC_CAMERA, SRC_MAP, SRC_SATELLITE, SRC_SYNTHETIC,
-                        SYNTHETIC_LABELS)
+from .contracts import (CAMERA_LABELS, GENERATED_LABELS, MAP_LABELS, SATELLITE_LABEL, SRC_CAMERA, SRC_GENERATED, SRC_MAP,
+                        SRC_SATELLITE, SRC_SYNTHETIC, SYNTHETIC_LABELS)
 
 
 class AcceptanceError(ValueError):
@@ -23,7 +23,7 @@ def clip_problems(clips: list[dict]) -> list[str]:
         sid = c.get("shot_id", "?")
         kind = c.get("source_kind")
         label = c.get("label") or ""
-        if kind not in (SRC_CAMERA, SRC_SATELLITE, SRC_SYNTHETIC, SRC_MAP):
+        if kind not in (SRC_CAMERA, SRC_SATELLITE, SRC_SYNTHETIC, SRC_MAP, SRC_GENERATED):
             out.append(f"{sid}: unknown source kind {kind!r}")
         if kind == SRC_SYNTHETIC and label not in SYNTHETIC_LABELS:
             out.append(f"{sid}: synthetic shot without the synthetic label")
@@ -31,6 +31,8 @@ def clip_problems(clips: list[dict]) -> list[str]:
             out.append(f"{sid}: satellite shot without the satellite label")
         if kind == SRC_MAP and label not in MAP_LABELS:
             out.append(f"{sid}: map animation without the map label")
+        if kind == SRC_GENERATED and label not in GENERATED_LABELS:
+            out.append(f"{sid}: generated picture without the AI label")
         if kind == SRC_CAMERA and not label.startswith(CAMERA_LABELS):
             out.append(f"{sid}: camera shot without its camera label")
         if not c.get("label_burned"):
@@ -59,4 +61,6 @@ def manifest_problems(manifest: dict) -> list[str]:
             out.append(f"{c.get('shot_id', '?')}: synthetic clip not labelled in the manifest")
         if c.get("source_kind") == SRC_MAP and c.get("label") not in MAP_LABELS:
             out.append(f"{c.get('shot_id', '?')}: map animation not labelled in the manifest")
+        if c.get("source_kind") == SRC_GENERATED and c.get("label") not in GENERATED_LABELS:
+            out.append(f"{c.get('shot_id', '?')}: generated picture not labelled in the manifest")
     return out

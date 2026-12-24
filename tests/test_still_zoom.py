@@ -65,7 +65,7 @@ def test_zoom_shots_need_no_model_and_keep_their_place(state, monkeypatch):
 
     asked = []
 
-    def model(plan, _tier, _seed, _tick):
+    def model(plan, _tier, _seed, _tick, _size):
         asked.extend(p[0] for p in plan)
         return {p[0]: {"shot_id": p[1]["shot_id"]} for p in plan}
 

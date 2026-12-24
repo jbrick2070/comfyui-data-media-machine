@@ -11,13 +11,14 @@ again. Everything here may fail (offline, no coverage); callers get
 from __future__ import annotations
 
 import concurrent.futures as cf
+import contextlib
 import hashlib
 import io
 import json
 import math
-import os
 import struct
 import time
+import uuid
 
 from . import net, paths
 
@@ -42,25 +43,46 @@ class MapUnavailable(RuntimeError):
 
 
 # ---------------- fetching ----------------
+def _kept(path, max_age_s: float = math.inf) -> bytes | None:
+    """The saved copy, or None without one that is young enough. Windows refuses a read at
+    the moment another thread saves the same tile, so that is tried again."""
+    for wait in (0.01, 0.03, 0.1, 0.3, 0.6, None):
+        try:
+            return path.read_bytes() if time.time() - path.stat().st_mtime < max_age_s else None
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            if wait is not None:
+                time.sleep(wait)
+    return None
+
+
 def _cached(url: str, hosts: tuple[str, ...], max_age_s: float, max_bytes: int = MAX_TILE_BYTES, timeout: float = 20,
-            ask: bool = True) -> bytes:
+            ask: bool = True, good=None) -> bytes:
+    """The answer for ``url``, from the state dir while it is young enough. ``good`` tells a whole
+    answer from an apology sent with status 200, which is neither kept nor used."""
     path = paths.sub_dir("cache", "map") / (hashlib.sha256(url.encode("utf-8")).hexdigest()[:32] + ".bin")
-    if path.is_file() and time.time() - path.stat().st_mtime < max_age_s:
-        return path.read_bytes()
+    body = _kept(path, max_age_s)
+    if body is not None and (good is None or good(body)):
+        return body
     if not ask:
         raise MapUnavailable("not kept from an earlier request")
     try:
         body = net.fetch(url, allowed_hosts=hosts, timeout=timeout, max_bytes=max_bytes).body
     except net.FetchError as exc:
-        if path.is_file():   # an old copy of a map beats no map
-            return path.read_bytes()
+        body = _kept(path)   # an old copy of a map beats no map
+        if body is not None and (good is None or good(body)):
+            return body
         raise MapUnavailable(str(exc)) from exc
-    tmp = path.with_suffix(".%d-%d.tmp" % (os.getpid(), time.monotonic_ns()))
+    if good is not None and not good(body):
+        raise MapUnavailable("the answer is not complete")
+    tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
     tmp.write_bytes(body)
     try:
         tmp.replace(path)
     except PermissionError:      # Windows: a drawing helper is reading the same tile, so it is saved already
-        tmp.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            tmp.unlink()
     return body
 
 
@@ -118,10 +140,19 @@ def _fields(b: bytes):
 
 
 def _packed(b: bytes) -> list[int]:
-    out, i = [], 0
-    while i < len(b):
-        v, i = _varint(b, i)
-        out.append(v)
+    """A run of varints; as :func:`_varint`, but without a call for each: a dense city has a million."""
+    out, r, s = [], 0, 0
+    for x in b:
+        if x < 128:
+            out.append(r | x << s if s else x)
+            r = s = 0
+        else:
+            r |= (x & 127) << s
+            s += 7
+            if s > 63:
+                raise ValueError("bad varint")
+    if s:
+        raise IndexError("a varint is cut off")
     return out
 
 
@@ -211,16 +242,19 @@ def decode_tile(body: bytes, wanted: tuple[str, ...]) -> dict[str, list]:
     return out
 
 
-def _tile_parts_to_lonlat(parts: list, tx: int, ty: int, z: int) -> list:
+def _rows_to_lonlat(rows: list, tx: int, ty: int, z: int) -> list:
+    """The features of one layer from tile coordinates to lon/lat, all their points in one go."""
     import numpy as np
 
+    parts = [p for _kind, _props, own in rows for p in own]
+    if not parts:
+        return rows
     n = 2 ** z
-    out = []
-    for p in parts:
-        lon = (tx + p[:, 0]) / n * 360 - 180
-        lat = np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * (ty + p[:, 1]) / n))))
-        out.append(np.column_stack([lon, lat]))
-    return out
+    points = np.concatenate(parts)
+    lon = (tx + points[:, 0]) / n * 360 - 180
+    lat = np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * (ty + points[:, 1]) / n))))
+    done = iter(np.split(np.column_stack([lon, lat]), np.cumsum([len(p) for p in parts])[:-1]))
+    return [(kind, props, [next(done) for _ in own]) for kind, props, own in rows]
 
 
 def features_near(lat: float, lon: float, z: int, wanted: tuple[str, ...], span: int = 2,
@@ -237,8 +271,7 @@ def features_near(lat: float, lon: float, z: int, wanted: tuple[str, ...], span:
         x, y = cell
         url = template.replace("{z}", str(z)).replace("{x}", str(x % n)).replace("{y}", str(y))
         layers = decode_tile(_cached(url, TILE_HOSTS, CACHE_MAX_AGE_S), wanted)
-        return {k: [(kind, props, _tile_parts_to_lonlat(parts, x, y, z)) for kind, props, parts in rows]
-                for k, rows in layers.items()}
+        return {k: _rows_to_lonlat(rows, x, y, z) for k, rows in layers.items()}
 
     merged: dict[str, list] = {k: [] for k in wanted}
     pool = cf.ThreadPoolExecutor(max_workers=6, thread_name_prefix="dmm-map")

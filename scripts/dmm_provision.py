@@ -38,8 +38,9 @@ import urllib.request
 from importlib import import_module
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
 from dmm_workflows import TIERS, load_pack  # noqa: E402
+from get_models import transformers_note  # noqa: E402
 
 HF = "https://huggingface.co"
 CHUNK = 4 * 2**20
@@ -157,12 +158,12 @@ def best_cache(hubs, repo: str, revision: str, files) -> Path:
     return max((hub / ("models--" + repo.replace("/", "--")) for hub in hubs), key=have)
 
 
-def plan(comfy_root: Path, tiers, with_voice: bool, with_llm: bool, folders=None) -> list:
+def plan(comfy_root: Path, tiers, with_voice: bool, with_llm: bool, folders=None, with_pictures: bool = False) -> list:
     """[(label, url, dest, size, sha, ref_file_or_None)]"""
     weights = _mod("dmm._video.weights")
     jobs, seen = [], set()
-    for tier in tiers:
-        for e in weights.files_for(tier):
+    for group in [weights.files_for(tier) for tier in tiers] + ([weights.still_downloads()] if with_pictures else []):
+        for e in group:
             if e.sha256 == weights.TO_PIN:
                 raise SystemExit("%s has no SHA-256 pin yet; refusing to fetch it" % e.name)
             dest = locate(e, comfy_root, folders)
@@ -198,6 +199,7 @@ def main(argv=None) -> int:
     ap.add_argument("--no-video", action="store_true", help="skip the video weights")
     ap.add_argument("--no-voice", action="store_true", help="skip Kokoro")
     ap.add_argument("--no-llm", action="store_true", help="skip Qwen3.5-4B (narration then uses the template)")
+    ap.add_argument("--ai-pictures", action="store_true", help="also fetch Z-Image Turbo, for ai_pictures in DMM Scene Source")
     ap.add_argument("--verify-only", action="store_true", help="check what is on disk; download nothing")
     ap.add_argument("--dry-run", action="store_true", help="list what would be fetched")
     args = ap.parse_args(argv)
@@ -206,9 +208,11 @@ def main(argv=None) -> int:
         raise SystemExit("no models/ folder under %s; is that the ComfyUI folder?" % args.comfy_root)
 
     tiers = [] if args.no_video else (args.tier or ["16gb"])
-    jobs = plan(args.comfy_root, tiers, not args.no_voice, not args.no_llm, folders)
+    jobs = plan(args.comfy_root, tiers, not args.no_voice, not args.no_llm, folders, args.ai_pictures)
     total = sum(j[3] for j in jobs)
     print("%d files, %.1f GB in all" % (len(jobs), total / 1e9))
+    if not args.no_llm and transformers_note():
+        print(transformers_note())
     bad = []
     for label, url, dest, size, sha, ref in jobs:
         if dest.is_file() and dest.stat().st_size == size:

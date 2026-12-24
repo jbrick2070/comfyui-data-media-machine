@@ -57,7 +57,7 @@ class DMMLocate:
         }
 
     def run(self, place, radius_km, allow_online_lookup, random_place=False, seed=0, unique_id=None):
-        from ..geo import LocateError, country_name, locate, random_location
+        from ..geo import LAND, LocateError, country_name, locate, random_location, setting_of
 
         picked = ""
         if random_place:
@@ -67,7 +67,7 @@ class DMMLocate:
                 loc = locate(place, radius_km=float(radius_km), allow_online=bool(allow_online_lookup))
             except LocateError as exc:
                 raise ValueError(f"[DMM] {exc}") from None
-        text = (f"{loc['name']}, {loc['admin1'] + ', ' if loc['admin1'] else ''}{country_name(loc['country']) if loc['country'] else 'at sea'} "
+        text = (f"{loc['name']}, {loc['admin1'] + ', ' if loc['admin1'] else ''}{country_name(loc['country']) if loc['country'] else 'far from any town' if setting_of(loc) == LAND else 'at sea'} "
                 f"({loc['lat']:.4f}, {loc['lon']:.4f}), {loc['timezone']}, via {loc['source']}")
         if picked:
             text = f"{picked}: {text}"
@@ -128,14 +128,16 @@ def _with_santa(bundle: dict, mode: str, use_map: bool) -> dict:
 
     feed = OpenMeteoHours()
     feed.ahead = 26
-    lanes = dict(bundle["lanes"])
+    lanes, credits = dict(bundle["lanes"]), list(bundle.get("credits", []))
     try:
         lane = feed.fetch(bundle["location"])
         if lane["status"] == LIVE:
             lanes["hours"] = lane
+            if feed.credit not in credits:           # Gather's own request may have failed
+                credits.append(feed.credit)
     except Exception as exc:  # noqa: BLE001 -- the weather of right now will do
         log.info("[DMM.santa] no forecast for tonight: %s", exc)
-    out = dict(bundle, lanes=lanes)
+    out = dict(bundle, lanes=lanes, credits=credits)
     out["santa"] = santa.plan(out, mode, bundle.get("created_at") or base.now(), use_map)
     log.info("[DMM.santa] %s, %s, %s", out["santa"]["who"], out["santa"]["team"], mode)
     return out
@@ -170,6 +172,10 @@ class DMMSceneSource:
                                "Tells the report as a story: the gift-bringer of that country travels through the real "
                                "streets at night, drawn in and labelled. around 1900 uses the older customs where "
                                "they are known."}),
+                "ai_pictures": ("BOOLEAN", {"default": False, "tooltip":
+                                "Shots without a real picture are painted by local AI from the place's real data and "
+                                "then moved by the video model, instead of drawn, and labelled as made by AI. Real "
+                                "camera and satellite films stay as they are. Needs the Z-Image Turbo and LTX files."}),
             },
         }
 
@@ -177,14 +183,15 @@ class DMMSceneSource:
     def IS_CHANGED(cls, **_kwargs):
         return time.time()  # camera frames change every minute
 
-    def run(self, bundle, shots, use_cameras, use_satellite, seed, use_map=True, santa_mode=SANTA_OFF):
+    def run(self, bundle, shots, use_cameras, use_satellite, seed, use_map=True, santa_mode=SANTA_OFF, ai_pictures=False):
         from ..record import write_stage
         from ..scene import choose_scenes
 
         if santa_mode != SANTA_OFF:
             bundle = _with_santa(bundle, santa_mode, bool(use_map))
         shot_list, credits, notes = choose_scenes(bundle, n_shots=int(shots), use_cameras=bool(use_cameras),
-                                                  use_satellite=bool(use_satellite), seed=int(seed), use_map=bool(use_map))
+                                                  use_satellite=bool(use_satellite), seed=int(seed), use_map=bool(use_map),
+                                                  ai_pictures=bool(ai_pictures))
         out = dict(bundle)
         out["credits"] = list(bundle.get("credits", [])) + [c for c in credits if c not in bundle.get("credits", [])]
         if bundle.get("run_id"):

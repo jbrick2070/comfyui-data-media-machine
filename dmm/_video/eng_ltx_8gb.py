@@ -332,7 +332,7 @@ LTX8_RECIPE_V6 = dict(LTX8_RECIPE_V5, end_guide=0.3)
 #: readable as history.
 LTX8_RECIPE = LTX8_RECIPE_V6
 
-#: Added to every prompt here: this lane only ever animates live camera stills.
+#: Added to the prompt of a live camera still, never to that of a painted one.
 CAMERA_MOTION = ("A few cars drive slowly along the road at a steady speed, and each car keeps its solid shape. "
                  "Everything else in the picture stays exactly as it is. Sharp, realistic, natural footage.")
 
@@ -428,6 +428,8 @@ class Ltx8gbEngine(_WS.WanInitImageMixin, _MC.MotionEngineBase):
     def _compose_positive(self, request) -> str:
         get = request.get if isinstance(request, dict) else (
             lambda k, d=None: getattr(request, k, d))
+        if not get("camera", True):
+            return get("text_prompt")
         return "%s %s" % (get("text_prompt") or "A live view from a fixed public camera.", CAMERA_MOTION)
 
     def _negative_for(self, shot_negative):

@@ -83,16 +83,21 @@ def _run_exists(port: int, pid: str) -> bool:
     return any(pid in item for item in waiting) or pid in _call(port, "/history/" + pid)
 
 
-def _interrupt_and_wait_idle(port: int, wait_s: float = 30.0) -> None:
+def _cancel_and_wait(port: int, pid: str, wait_s: float = 30.0) -> None:
+    """Take our own run out of the queue, or stop it. Other runs in the same ComfyUI go on."""
+    def running() -> bool:
+        return any(pid in item for item in _call(port, "/queue", timeout=15).get("queue_running", []))
     try:
-        _call(port, "/interrupt", {}, timeout=15)
+        _call(port, "/queue", {"delete": [pid]}, timeout=15)
+        if not running():
+            return
+        _call(port, "/interrupt", {"prompt_id": pid}, timeout=15)
     except Exception:  # noqa: BLE001,S110 - best-effort cleanup after timeout
         return
     deadline = time.time() + wait_s
     while time.time() < deadline:
         try:
-            queue = _call(port, "/queue", timeout=15)
-            if not queue.get("queue_running"):
+            if not running():
                 return
         except Exception:  # noqa: BLE001,S110 - best-effort poll while cancelling
             pass
@@ -131,7 +136,7 @@ def run_one(port: int, prompt: dict, timeout_s: int) -> dict:
             texts = (hist.get("outputs", {}).get("7", {}) or {}).get("text") or []
             return {"ok": bool(texts), "report": texts[0] if texts else ""}
         time.sleep(2.0)
-    _interrupt_and_wait_idle(port)
+    _cancel_and_wait(port, pid)
     return {"ok": False, "error": "timed out after %d s" % timeout_s}
 
 

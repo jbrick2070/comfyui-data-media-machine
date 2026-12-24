@@ -6,5 +6,5 @@
  },
  "origin": "recorded",
  "status": 200,
- "url": "https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&latitude=51.5085&longitude=-0.1257&maxradiuskm=300&minmagnitude=2.5&orderby=time&limit=50"
+ "url": "https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&latitude=51.5085&longitude=-0.1257&maxradiuskm=300&minmagnitude=2.5&orderby=time&limit=1000"
 }

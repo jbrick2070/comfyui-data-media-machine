@@ -39,6 +39,10 @@ def test_the_prompt_keeps_the_scene_and_asks_for_solid_cars(graph):
     assert text.startswith("A fixed camera. ") and lane.CAMERA_MOTION in text
 
 
+def test_a_painting_gets_no_cars_and_no_realistic_footage():
+    assert lane.Ltx8gbEngine()._compose_positive({"text_prompt": "The bell swings.", "camera": False}) == "The bell swings."
+
+
 def test_zoomed_stills_are_the_size_of_the_camera_clips():
     assert render.CLIP_SIZE[contracts.TIER_8GB_LITE] == lane.Ltx8gbEngine.render_canvas == (768, 448)
     assert all(side % 32 == 0 for side in lane.Ltx8gbEngine.render_canvas)

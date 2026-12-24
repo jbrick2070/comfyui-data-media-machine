@@ -26,6 +26,8 @@ def tool(tmp_path, monkeypatch):
     files = tuple((n, len(b), hashlib.sha256(b).hexdigest()) for n, b in DATA.items())
     monkeypatch.setattr(mod.model_pins, "HF_PINS", {mod.VOICE: ("rev1", files), mod.QWEN: ("rev2", files[:1])})
     mod.calls = []
+    mod.really_note = mod.voice_note
+    monkeypatch.setattr(mod, "voice_note", lambda: "")
 
     def fake_download(repo, name, revision, cache_dir, force_download=False):
         mod.calls.append((repo, name, revision, force_download))
@@ -51,6 +53,24 @@ def test_fetches_only_the_voice_and_only_once(tool, capsys):
     assert tool.calls == []
 
 
+def test_ready_is_only_said_when_this_python_can_speak(tool, monkeypatch, capsys):
+    from importlib import util
+
+    monkeypatch.setattr(tool, "voice_note", tool.really_note)
+    monkeypatch.setattr(util, "find_spec", lambda name, *_a: None)
+    assert tool.main([]) == 1 and tool.calls
+    said = capsys.readouterr().out
+    assert "kokoro-onnx" in said and "press Run" not in said
+    monkeypatch.setattr(util, "find_spec", lambda name, *_a: object())
+    assert tool.main([]) == 0 and "press Run" in capsys.readouterr().out
+
+
+def test_a_python_without_the_download_library_is_told_so(tool, monkeypatch):
+    monkeypatch.setitem(sys.modules, "huggingface_hub", None)
+    with pytest.raises(SystemExit, match="pip install huggingface-hub"):
+        tool.main([])
+
+
 def test_qwen_is_opt_in(tool):
     tool.main(["--qwen"])
     assert {c[0] for c in tool.calls} == {tool.VOICE, tool.QWEN}
@@ -73,7 +93,8 @@ def test_it_ships_and_the_requirements_bring_ffmpeg_and_time_zones():
     ignore = pathspec.PathSpec.from_lines("gitwildmatch", (REPO / ".comfyignore").read_text().splitlines())
     assert not ignore.match_file("get_models.py")
     wanted = (REPO / "requirements.txt").read_text()
-    assert "imageio-ffmpeg" in wanted and "tzdata" in wanted
+    assert "\nav\n" in wanted, "reads the size of a film where there is no ffprobe"
+    assert "imageio-ffmpeg" in wanted and "tzdata" in wanted and "huggingface-hub" in wanted
 
 
 def test_a_missing_time_zone_is_said_in_the_log(caplog):
@@ -86,3 +107,21 @@ def test_a_missing_time_zone_is_said_in_the_log(caplog):
         assert sun._zone("Nowhere/Missing") is timezone.utc
         assert sun._zone("Nowhere/Missing") is timezone.utc
     assert caplog.text.count("shown in UTC") == 1 and "tzdata" in caplog.text
+
+
+@pytest.mark.parametrize(("have", "fine"), [("5.10.4", True), ("5.11", True), ("5.10.3", False), ("4.57.1", False), ("6.0.0", False), (None, False)])
+def test_qwen_says_when_the_shared_library_is_too_old(tool, monkeypatch, capsys, have, fine):
+    from importlib import metadata
+
+    def version(name):
+        if have is None:
+            raise metadata.PackageNotFoundError(name)
+        return have
+    monkeypatch.setattr(metadata, "version", version)
+    assert tool.main([]) == 0 and "transformers" not in capsys.readouterr().out         # the voice does not use it
+    assert tool.main(["--qwen"]) == 0
+    assert ('-m pip install "transformers>=5.10.4,<6.0"' in capsys.readouterr().out) is not fine
+
+
+def test_installing_the_pack_leaves_a_shared_library_alone():
+    assert "transformers" not in (REPO / "requirements.txt").read_text()

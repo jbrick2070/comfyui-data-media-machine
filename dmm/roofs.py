@@ -53,6 +53,15 @@ def _metres(value) -> float | None:
     return number if 0 < number < 200 else None
 
 
+def _whole(body: bytes) -> bool:
+    """Overpass reports a query that ran out of time with status 200, a remark and no elements."""
+    try:
+        told = json.loads(body)
+        return isinstance(told["elements"], list) and not told.get("remark")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def fetch(lat: float, lon: float, reach_m: float, ask: bool = True) -> list[dict]:
     """``{"lat", "lon", "tags"}`` for every building with a known roof within reach. With
     ``ask`` off only a kept answer is used, so drawing helpers never go to the network."""
@@ -62,13 +71,12 @@ def fetch(lat: float, lon: float, reach_m: float, ask: bool = True) -> list[dict
     words = urllib.parse.urlencode({"data": _query(lat - tall, lon - wide, lat + tall, lon + wide)})
     for host in HOSTS:
         try:
-            body = maptiles._cached(f"https://{host}/api/interpreter?{words}", (host,), KEEP_S, timeout=WAIT_S + 2, ask=ask)
-            rows = json.loads(body)["elements"]
-        except (maptiles.MapUnavailable, ValueError, KeyError, TypeError) as exc:
+            body = maptiles._cached(f"https://{host}/api/interpreter?{words}", (host,), KEEP_S, timeout=WAIT_S + 2, ask=ask, good=_whole)
+        except maptiles.MapUnavailable as exc:
             if ask:
                 log.info("[DMM.roofs] %s: %s", host, paths.redact(str(exc)))
             continue
-        return [{"lat": r["center"]["lat"], "lon": r["center"]["lon"], "tags": r.get("tags") or {}} for r in rows if r.get("center")]
+        return [{"lat": r["center"]["lat"], "lon": r["center"]["lon"], "tags": r.get("tags") or {}} for r in json.loads(body)["elements"] if r.get("center")]
     return []
 
 

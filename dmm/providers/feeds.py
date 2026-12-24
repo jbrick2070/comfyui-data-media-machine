@@ -30,6 +30,29 @@ WMO_CODES = {
 }
 
 
+#: Weather in an airport report, the most important first (its codes run together: "-SHRA").
+_METAR = (("TS", "thunderstorm"), ("SHSN", "snow showers"), ("SN", "snow"), ("SG", "snow grains"), ("PL", "ice pellets"),
+          ("FZRA", "freezing rain"), ("FZDZ", "freezing drizzle"), ("SH", "showers"), ("RA", "rain"), ("DZ", "drizzle"),
+          ("FG", "fog"), ("BR", "mist"), ("FU", "smoke"), ("DU", "dust"), ("SA", "blowing sand"), ("HZ", "haze"))
+
+
+def metar_condition(said: str) -> str:
+    """The weather of an airport report in the words of WMO_CODES: "-RA BR" is light rain."""
+    here = [code for code in (said or "").upper().split() if not code.startswith("VC")]      # VC: only in the vicinity
+    for code, words in _METAR:
+        for group in here:
+            if code in group:
+                falls = words not in ("thunderstorm", "fog", "mist", "smoke", "dust", "blowing sand", "haze")
+                return ("light " if group[0] == "-" else "heavy " if group[0] == "+" else "") * falls + words
+    return "no weather reported"
+
+
+def rain_falls(condition: str) -> bool:
+    """True when it rains in a weather condition of WMO_CODES. Snow showers are snow."""
+    said = (condition or "").lower()
+    return "snow" not in said and any(word in said for word in ("rain", "drizzle", "shower", "thunder"))
+
+
 def _r4(x: float) -> str:
     return f"{round(x, 4):.4f}".rstrip("0").rstrip(".")
 
@@ -73,7 +96,7 @@ class OpenMeteoWeather(Provider):
     max_age_s = 3 * 3600
 
     FIELDS = ("temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,"
-              "weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,wind_gusts_10m")
+              "weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,wind_gusts_10m,snow_depth")
 
     def url(self, loc: Location) -> str:
         return "https://api.open-meteo.com/v1/forecast?" + _q({
@@ -89,7 +112,7 @@ class OpenMeteoWeather(Provider):
             "temp_c": _num(c.get("temperature_2m")), "feels_c": _num(c.get("apparent_temperature")),
             "humidity_pct": c.get("relative_humidity_2m"), "wind_kmh": _num(c.get("wind_speed_10m")),
             "wind_dir_deg": c.get("wind_direction_10m"), "gust_kmh": _num(c.get("wind_gusts_10m")),
-            "precip_mm": _num(c.get("precipitation")), "cloud_pct": c.get("cloud_cover"),
+            "precip_mm": _num(c.get("precipitation")), "cloud_pct": c.get("cloud_cover"), "snow_m": c.get("snow_depth"),
             "is_day": bool(c.get("is_day", 1)), "code": code,
             "condition": WMO_CODES.get(code, "unknown"), "station": "",
         }
@@ -106,7 +129,7 @@ class OpenMeteoHours(Provider):
     credit = OpenMeteoWeather.credit
     max_age_s = 3 * 3600
     FIELDS = {"temp_c": "temperature_2m", "humidity_pct": "relative_humidity_2m", "code": "weather_code",
-              "cloud_pct": "cloud_cover", "wind_kmh": "wind_speed_10m"}
+              "cloud_pct": "cloud_cover", "wind_kmh": "wind_speed_10m", "snow_m": "snow_depth"}
 
     ahead = 2        # hours of forecast
 
@@ -154,7 +177,7 @@ class AviationWeatherMetar(Provider):
             "wind_dir_deg": o.get("wdir") if isinstance(o.get("wdir"), (int, float)) else None,
             "gust_kmh": round(o["wgst"] * 1.852, 1) if isinstance(o.get("wgst"), (int, float)) else None,
             "precip_mm": None, "cloud_pct": None, "is_day": None, "code": None,
-            "condition": (o.get("wxString") or "").strip() or "no weather reported",
+            "condition": metar_condition(o.get("wxString")),
             "station": o.get("name") or o.get("icaoId", ""),
         }
         return self.make_lane(data, float(o["obsTime"]) if o.get("obsTime") else None)
@@ -229,7 +252,7 @@ class UsgsQuakes(Provider):
         # the 7-day window is applied here against base.now().
         return "https://earthquake.usgs.gov/fdsnws/event/1/query?" + _q({
             "format": "geojson", "latitude": _r4(loc["lat"]), "longitude": _r4(loc["lon"]),
-            "maxradiuskm": int(self.search_km(loc)), "minmagnitude": "2.5", "orderby": "time", "limit": 50})
+            "maxradiuskm": int(self.search_km(loc)), "minmagnitude": "2.5", "orderby": "time", "limit": 1000})
 
     def fetch(self, loc: Location) -> Lane:
         feats = (self.get_json(self.url(loc)) or {}).get("features") or []

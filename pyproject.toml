@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-data-media-machine"
-version = "4.0.0"
-description = "Type any place on Earth, or let it pick one at random, and press Run: a minute or two later you have a narrated video report. A globe turns and zooms down to the streets, real satellite and road camera pictures play as time-lapses, and the town is drawn through its last 24 hours of sun and weather. Free public data, no account, no API key. The default needs no graphics card and one 340 MB voice download."
+version = "4.1.0"
+description = "Type any place on Earth, or let it pick one at random, and press Run: a minute or two later you have a narrated video report. A globe turns and zooms down to the streets, real satellite and road camera pictures play as time-lapses, and the town is drawn through its last 24 hours of sun and weather. New for Christmas: Santa mode, in which the gift-bringer of that country flies over its real streets. Free public data, no account, no API key. The default needs no graphics card and one 340 MB voice download."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -14,22 +14,28 @@ dependencies = [
     "pillow>=10.1",
     # Brings its own ffmpeg; one already on the computer is used first.
     "imageio-ffmpeg>=0.5",
+    # Reads the size and length of a film where there is no ffprobe. ComfyUI brings it along;
+    # no version, so nothing is changed there.
+    "av",
     # Local times: Windows and slim containers have no time zone data of their own.
     "tzdata>=2024.1",
+    # Fetches the voice. ComfyUI brings it along; no version, so nothing is changed there.
+    "huggingface-hub",
     # Kokoro voices through ONNX Runtime (no torch path in DMM). kokoro-onnx
     # 0.6.x declares Requires-Python <3.14, so the marker keeps installs whole.
     "kokoro-onnx>=0.6.1; python_version < '3.14'",
-    # Optional narration rewrite (Qwen3.5-4B); same range Old-Time Radio ships.
-    "transformers>=5.10.4,<6.0",
+    # Transformers is absent too: only the optional Qwen3.5-4B needs 5.10.4 or newer, and
+    # other packs share it. get_models.py --qwen says when it has to be updated.
 ]
 authors = [{ name = "Jeffrey A. Brick" }]
-keywords = ["comfyui", "comfyui-nodes", "comfyui-custom-node", "weather", "webcam", "satellite", "maps", "timelapse", "data-visualization", "video-generation", "text-to-speech", "local-ai"]
+keywords = ["comfyui", "comfyui-nodes", "comfyui-custom-node", "weather", "webcam", "satellite", "maps", "timelapse", "data-visualization", "video-generation", "text-to-speech", "local-ai", "christmas"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Programming Language :: Python :: 3",
     "Topic :: Multimedia :: Video",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
 ]
 
 [project.urls]

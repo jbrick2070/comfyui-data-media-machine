@@ -37,6 +37,16 @@ class DMMVoice:
             }
         }
 
+    @classmethod
+    def VALIDATE_INPUTS(cls, voice="af_heart"):
+        """ComfyUI asks this when Run is pressed, before the pictures are made: a minute
+        or two sooner than execute() would find the voice missing."""
+        if voice is not None and voice not in VOICE_CHOICES:      # asked for here, so ComfyUI leaves the check to us
+            return "the voice %r is not in the list" % (voice,)
+        from ..voice import why_silent
+
+        return why_silent(voice) or True      # None: another node will choose the voice, and which one is not known yet
+
     def execute(self, script, voice, speed):
         from ..stagelog import stage
         from ..voice import speak

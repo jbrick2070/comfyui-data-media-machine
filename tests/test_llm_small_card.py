@@ -64,6 +64,24 @@ def small_card(tmp_path, monkeypatch):
     return types.SimpleNamespace(clip=clip, loaded=loaded, sd=sd)
 
 
+def test_without_a_card_the_model_needs_twice_its_size_in_free_memory(tmp_path, monkeypatch):
+    psutil = pytest.importorskip("psutil")
+    (tmp_path / "model.safetensors").write_bytes(b"0" * 1000)
+    need = 2000 + loader.CARD_HEADROOM_BYTES
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: type("M", (), {"available": need})())
+    monkeypatch.setattr(loader, "CONTAINER_LIMITS", (str(tmp_path / "limit"),))
+    loader._require_memory(tmp_path)
+    (tmp_path / "limit").write_text("max\n", encoding="ascii")
+    loader._require_memory(tmp_path)
+    (tmp_path / "limit").write_text("%d\n" % (need - 1), encoding="ascii")
+    with pytest.raises(loader.ModelMissing):       # the computer has enough, the container may not use it
+        loader._require_memory(tmp_path)
+    (tmp_path / "limit").unlink()
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: type("M", (), {"available": need - 1})())
+    with pytest.raises(loader.ModelMissing, match="free memory"):
+        loader._require_memory(tmp_path)
+
+
 def test_only_a_card_too_small_for_the_weights_needs_offload(tmp_path):
     with open(tmp_path / "model.safetensors", "wb") as f:
         f.truncate(5 * 1024 ** 2)

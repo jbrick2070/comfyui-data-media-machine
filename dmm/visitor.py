@@ -68,13 +68,13 @@ class Crossing:
         self.lens, self.size, self.path = FlatLens(*size), size, path
         tall = min(tall, 0.24 * size[0] * self.tall / self.long)
         self.away = self.lens.f * self.tall / tall
-        self.start, self.end, self.scarf = start * size[0], end * size[0], False
+        self.start, self.end, self.unpacked = start * size[0], end * size[0], False
 
     def scene(self, _t: float) -> tuple:
         return "crossing", 0.0, self.seconds
 
     def opened(self, _t: float) -> bool:
-        return self.scarf
+        return self.unpacked
 
     def _at(self, u: float) -> tuple[float, float]:
         d = self.away / self.lens.f

@@ -14,6 +14,35 @@ FFMPEG = shutil.which("ffmpeg")
 needs_ffmpeg = pytest.mark.skipif(FFMPEG is None, reason="ffmpeg not installed")
 
 
+# ---------------- snow on the ground ----------------
+@pytest.mark.parametrize("country, snow_m, said", [
+    ("FI", 0.19, "About 19 centimetres of snow cover the ground."), ("US", 0.19, "About 7 inches of snow cover the ground."),
+    ("US", 0.02, "A thin layer of snow covers the ground."), ("FI", 0.0, None), ("FI", None, None),
+])
+def test_the_voice_tells_the_snow_that_lies(country, snow_m, said):
+    from dmm import distill
+
+    weather = {"temp_c": -5.0, "condition": "overcast", "snow_m": snow_m}
+    bundle = {"location": {"country": country}, "lanes": {"weather": {"status": "live", "data": weather}}}
+    for brief in (True, False):
+        told = [line for line in distill.weather_lines(bundle, brief=brief) if "snow" in line]
+        assert told == ([said] if said else [])
+
+
+def test_snow_is_read_to_the_centimetre():
+    from dmm import day
+    from dmm.providers.feeds import OpenMeteoHours, OpenMeteoWeather
+
+    loc = geo.locate("Oslo", allow_online=False)
+    now, times = OpenMeteoWeather(), [1000 + 3600 * k for k in range(26)]
+    now.get_json = lambda _url: {"current": {"time": 1000, "temperature_2m": -3.0, "snow_depth": 0.19}}
+    assert "snow_depth" in now.url(loc) and now.fetch(loc)["data"]["snow_m"] == 0.19
+    hours = OpenMeteoHours()
+    hours.get_json = lambda _url: {"hourly": {"time": times, "temperature_2m": [-3.0] * 26, "snow_depth": [0.01 * k for k in range(26)]}}
+    assert "snow_depth" in hours.url(loc)
+    assert day.weather_at(hours.fetch(loc)["data"], 1000 + 3600 * 5.5)["snow_m"] == pytest.approx(0.055)
+
+
 # ---------------- sun ----------------
 @pytest.mark.parametrize("lat,lon,tz,rise,sset", [
     (34.0522, -118.2437, "America/Los_Angeles", "06:53", "16:46"),
@@ -48,10 +77,42 @@ def test_us_report_uses_fahrenheit_and_mph(replay):
 
     facts = distill(_gathered("Los Angeles, US", replay), replay)
     text = " ".join(facts)
-    assert facts[0].startswith("This is Los Angeles, United States.")
+    assert facts[0].startswith("This is Los Angeles, California.")
+    assert "metres" not in text and "within about 30 miles" in text
     assert "miles per hour" in text and "kilometres per hour" not in text
     w = _gathered("Los Angeles, US", replay)["lanes"]["weather"]["data"]
     assert f"{round(w['temp_c'] * 9 / 5 + 32)} degrees" in text
+
+
+@pytest.mark.parametrize("km, said", [(0, "less than a mile"), (1.2, "about 1 mile"), (6, "about 4 miles"), (50, "about 30 miles"),
+                                      (300, "about 190 miles"), (2400, "about 1,490 miles")])
+def test_distances_in_miles_are_round_and_never_nothing(km, said):
+    from dmm.distill import _distance
+
+    assert _distance(km, "mph") == said and "kilometre" in _distance(km, "kmh")
+
+
+@pytest.mark.parametrize("condition, said", [
+    ("snow", "It is 5 degrees with snow."), ("clear sky", "It is 5 degrees and clear."), ("unknown", "It is 5 degrees."),
+    ("light rain", "It is 5 degrees with light rain."), ("overcast", "It is 5 degrees and overcast."), (None, "It is 5 degrees."),
+    ("thunderstorm with hail", "It is 5 degrees with thunderstorms and hail.")])
+def test_the_weather_is_a_sentence_a_person_would_say(condition, said):
+    from dmm.contracts import LIVE
+    from dmm.distill import weather_lines
+
+    bundle = {"location": {"country": "DE"}, "lanes": {"weather": {"status": LIVE, "data": {"temp_c": 5.0, "condition": condition}}}}
+    assert weather_lines(bundle, brief=True)[0] == said
+
+
+@pytest.mark.parametrize("place, unit, said", [
+    ("12 km NNE of Cabazon, CA", "mph", "about 7 miles north-northeast of Cabazon, CA"),
+    ("85 km SW of Hihifo, Tonga", "kmh", "85 kilometres southwest of Hihifo, Tonga"),
+    ("1 km E of Selfoss, Iceland", "kmh", "1 kilometre east of Selfoss, Iceland"),
+    ("south of the Fiji Islands", "kmh", "south of the Fiji Islands")])
+def test_the_voice_says_where_an_earthquake_was(place, unit, said):
+    from dmm.distill import _quake_place
+
+    assert _quake_place(place, unit) == said
 
 
 def test_metric_report_elsewhere(replay):
@@ -68,10 +129,41 @@ def test_open_ocean_is_named_plainly(replay):
     assert facts[0].startswith("This is the open ocean, 0.0 degrees north, 160.0 degrees west.")
 
 
+@pytest.mark.parametrize(("count", "event", "said"), [
+    (1, "Extreme Cold Warning", "1 weather alert is active: an extreme cold warning."),
+    (3, "Winter Storm Warning", "3 weather alerts are active, including a winter storm warning."),
+    (2, "", "2 weather alerts are active."),
+])
+def test_a_warning_gets_the_right_article(count, event, said):
+    from dmm import distill
+
+    bundle = {"location": {"country": "US"}, "lanes": {
+        "alerts": {"status": "live", "data": {"count": count, "alerts": [{"event": event}]}},
+        "hazards": {"status": "live", "data": {"count": 1, "events": [{"alert": "Orange", "type": "wildfire", "distance_km": 100}]}}}}
+    assert distill.alert_lines(bundle) == [said, "GDACS lists an orange alert wildfire, about 60 miles away."]
+
+
+def test_a_city_that_is_a_country_is_named_once():
+    from dmm import distill, geo
+
+    for place, said in (("Singapore", "This is Singapore. It is"), ("Oslo", "This is Oslo, Norway. It is")):
+        assert distill.place_line({"location": geo.locate(place, allow_online=False)}, 1798000000.0).startswith(said)
+
+
+@pytest.mark.parametrize("spot, said", [
+    ("23.5, 11", "This is a spot far from any town, 23.5 degrees north, 11.0 degrees east."),
+    ("42.5, 105", "This is near Dalandzadgad, Mongolia."), ("-17, 179", "This is open water near Labasa, Fiji."),
+])
+def test_a_desert_is_not_called_an_ocean(spot, said):
+    from dmm.distill import place_line
+
+    assert place_line({"location": geo.locate(spot, allow_online=False)}, 0.0).startswith(said)
+
+
 def test_every_number_in_facts_comes_from_the_data(replay):
     """No invented figures: each number in the facts appears in the bundle
     (after unit conversion), the clock, or the fixed thresholds we state."""
-    from dmm.distill import build_script, distill
+    from dmm.distill import _distance, build_script, distill
 
     bundle = _gathered("London, GB", replay)
     facts = distill(bundle, replay)
@@ -86,6 +178,7 @@ def test_every_number_in_facts_comes_from_the_data(replay):
         if not traced:  # converted values: wind mph, rounded temperatures
             traced = any(bare == str(round(v)) for v in _all_numbers(bundle))
             traced = traced or any(bare == str(round(v / 1.609)) for v in _all_numbers(bundle))
+            traced = traced or any(f"about {n} miles" == _distance(v, "mph") for v in _all_numbers(bundle))
         assert traced, (n, facts)
 
 

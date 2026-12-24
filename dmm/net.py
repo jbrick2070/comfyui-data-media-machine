@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import http.client
 import ipaddress
 import json
 import socket
@@ -26,6 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -207,16 +209,19 @@ def fetch(url: str, *, allowed_hosts: tuple[str, ...] | list[str], timeout: floa
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             reason = getattr(exc, "reason", exc)
             raise FetchError(f"{host}: {type(reason).__name__}") from exc
-        with raw:
-            body = raw.read(max_bytes + 1)
-            status = raw.status
-            hdrs = {k: v for k, v in raw.headers.items()}
+        try:
+            with raw:
+                body = raw.read(max_bytes + 1)
+                status = raw.status
+                hdrs = {k: v for k, v in raw.headers.items()}
+        except (OSError, http.client.HTTPException) as exc:      # the line broke, or fell silent, halfway
+            raise FetchError(f"{host}: {type(exc).__name__} while reading the answer") from exc
         if len(body) > max_bytes:
             raise FetchError(f"response from {host} is larger than {max_bytes} bytes")
         if hdrs.get("Content-Encoding", "").lower() == "gzip" or body[:2] == b"\x1f\x8b":
             try:
                 body = gzip.decompress(body)
-            except OSError as exc:
+            except (OSError, EOFError, zlib.error) as exc:
                 raise FetchError(f"bad gzip body from {host}") from exc
             if len(body) > max_bytes * 4:
                 raise FetchError(f"response from {host} is too large once unpacked")

@@ -20,6 +20,10 @@ def no_real_model_cache(tmp_path_factory, monkeypatch):
     for name in ("HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(empty))
+    from dmm import hf_cache
+
+    monkeypatch.setattr(hf_cache, "_registry_hf_home", lambda: None)
+    monkeypatch.setattr(hf_cache, "_models_beside", lambda here: str(empty / "models" / "huggingface"))
 
 
 @pytest.fixture

@@ -20,10 +20,18 @@ from fractions import Fraction
 from pathlib import Path
 
 from . import maptiles, paths
-from .contracts import MAP_LABEL, SRC_MAP, Clip
+from .contracts import MAP_LABEL, MAP_SANTA_LABEL, SRC_MAP, Clip
+from .geo import FEET, IN_FEET, MILE_KM
 from .maptiles import MapUnavailable
 
 log = logging.getLogger("data_media_machine.globe")
+
+#: Where the height of the place is read, the second only when the first has none. Coarser
+#: levels hold rooftops: New Orleans is at 0 m in level 12 and at 20 m in level 10.
+HEIGHT_LEVELS = (12, 9)
+#: North of this latitude only the coarse level counts from the sea. The finer ones come from
+#: ArcticDEM, which counts from the ellipsoid: Reykjavik would stand at 105 m instead of 22 m.
+FINE_HEIGHTS_UP_TO = 60.0
 
 EARTH_M = 6371008.8
 START_LAT, START_LON = 12.0, -30.0     # every report opens on this view
@@ -37,6 +45,8 @@ COAST, BORDER, STATE, GRID = (126, 214, 220), (150, 160, 168), (84, 112, 118), (
 PIN = (255, 112, 84)
 TILE_LAYERS = ("water", "transportation", "boundary", "building", "landcover", "park")
 MAX_FLYOVER_S = 45.0
+TRAIL_S = 3.6                          # Santa mode: the gold trail is at the place when the pin drops
+TRAIL_LEAST_KM = 300.0
 
 
 # ---------------- outlines ----------------
@@ -117,30 +127,23 @@ def _ease(t: float) -> float:
 
 
 def camera_at(second: float, lat: float, lon: float, end_view_m: float) -> tuple[float, float, float]:
-    """(centre lat, centre lon, picture width in metres) at a time."""
-    import numpy as np
-
-    a, b = _unit(START_LAT, START_LON), _unit(lat, lon)
+    """(centre lat, centre lon, picture width in metres) at a time. The globe turns on its axis:
+    along the shortest line, the way to Sydney led over the South Pole."""
     turn = _ease(second / (TURN_S + 0.9))
-    angle = math.acos(max(-1.0, min(1.0, float(a @ b))))
-    if angle > math.pi - 1e-3:              # opposite side: any great circle, so go over the equator
-        b = _unit(lat + 0.1, lon + 0.1)
-        angle = math.acos(max(-1.0, min(1.0, float(a @ b))))
-    if angle < 1e-6 or turn >= 1:
-        c = _unit(lat, lon)
-    else:
-        c = (a * math.sin((1 - turn) * angle) + b * math.sin(turn * angle)) / math.sin(angle)
+    east = (lon - START_LON + 180) % 360 - 180
     zoom = _ease((second - TURN_S) / (OPENER_S - TURN_S - HOLD_S))
     width = math.exp(math.log(GLOBE_VIEW_M) + (math.log(end_view_m) - math.log(GLOBE_VIEW_M)) * zoom)
-    return (math.degrees(math.asin(max(-1.0, min(1.0, float(c[2]))))),
-            math.degrees(math.atan2(float(c[1]), float(np.float64(c[0])))), width)
+    return START_LAT + (lat - START_LAT) * turn, (START_LON + east * turn + 180) % 360 - 180, width
 
 
 # ---------------- drawing the globe ----------------
 class Opener:
-    def __init__(self, loc: dict, now: float, size: tuple[int, int], online: bool = True):
+    """``home`` (lat, lon) adds a gold trail from there to the place (Santa mode)."""
+
+    def __init__(self, loc: dict, now: float, size: tuple[int, int], online: bool = True, home: tuple | None = None):
         self.loc, self.now, self.size = loc, now, size
         self.lat, self.lon = float(loc["lat"]), float(loc["lon"])
+        self.home = home
         self.world = _world()
         self.levels: list[tuple[int, float, dict]] = []
         self.elevation: float | None = None
@@ -152,6 +155,8 @@ class Opener:
         self.end_view = min(PIN_VIEW_M, self.levels[-1][1]) if self.levels else REGION_VIEW_M
 
     def _load_tiles(self) -> None:
+        from .geo import WATER, setting_of
+
         got = []
         for z in LEVELS:
             try:
@@ -168,12 +173,17 @@ class Opener:
         self.levels = got
         if got:
             self.credits.append(maptiles.MAP_CREDIT)
-        if self.loc.get("country"):
+        levels = HEIGHT_LEVELS if self.lat < FINE_HEIGHTS_UP_TO else HEIGHT_LEVELS[-1:]
+        for z in levels if setting_of(self.loc) != WATER else ():
             try:
-                self.elevation = float(maptiles.Elevation(self.lat, self.lon).at(self.lat, self.lon))
-                self.credits.append(maptiles.DEM_CREDIT)
+                height = float(maptiles.Elevation(self.lat, self.lon, z=z, reach=0.01).at(self.lat, self.lon))
             except MapUnavailable as exc:
                 self.notes.append("elevation: %s" % paths.redact(str(exc)))
+                continue
+            if math.isfinite(height):                    # the tiles end at 85 degrees
+                self.elevation = height
+                self.credits.append(maptiles.DEM_CREDIT)
+                break
 
     def frame(self, second: float, supersample: float = 1.5):
         """The picture at a time: the map, then the pin and title over it. The
@@ -182,8 +192,46 @@ class Opener:
         if self._last is None or self._last[0] != (view, supersample):
             self._last = ((view, supersample), *self._map(view, supersample))
         img = self._last[1].copy()
+        if self.home:
+            self._trail(img, second, view)
         self._pin(img, second, self._last[2], view[2])
         return img
+
+    def _trail(self, img, second: float, view: tuple[float, float, float]) -> None:
+        """The way from home to the place, over the curve of the Earth. It fades as the streets come."""
+        import numpy as np
+
+        from .visitor import GOLD, add_light
+
+        lat, lon, width_m = view
+        fade = max(0.0, min(1.0, math.log(width_m / 2e5) / math.log(10)))
+        head = _ease(second / TRAIL_S)
+        a, b = _unit(*self.home), _unit(self.lat, self.lon)
+        angle = math.acos(max(-1.0, min(1.0, float(a @ b))))
+        if fade <= 0 or head <= 0 or angle > math.pi - 1e-3:
+            return
+        W, H = self.size
+        t = head * (1 - np.geomspace(1e-5, 1, 600))          # close together near the head, where the camera goes
+        t[-1] = 0.0
+        way = (np.sin((1 - t) * angle)[:, None] * a + np.sin(t * angle)[:, None] * b) / math.sin(angle)
+        way *= 1 + 0.10 * min(1.0, angle) * np.sin(math.pi * t)[:, None]
+        la, lo = math.radians(lat), math.radians(lon)
+        x = way @ np.array([-math.sin(lo), math.cos(lo), 0.0])
+        y = way @ np.array([-math.sin(la) * math.cos(lo), -math.sin(la) * math.sin(lo), math.cos(la)])
+        front = (way @ _unit(lat, lon) > 0) | (np.hypot(x, y) > 1)
+        px = np.column_stack([W / 2 + W / width_m * EARTH_M * x, H / 2 - W / width_m * EARTH_M * y])
+        run = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(px, axis=0).T))])
+        inside = front & (np.abs(px - (W / 2, H / 2)) < (0.55 * W, 0.6 * H)).all(axis=1)
+        if not inside.any():
+            return
+        last = run[inside].max()
+        for k, s in enumerate(np.arange(run[inside].min(), last, H * 0.017)[:180]):
+            i = int(np.searchsorted(run, s))
+            if inside[i]:
+                p = [float(np.interp(s, run, px[:, j])) for j in (0, 1)]
+                add_light(img, *p, H * 0.013, GOLD, fade * (0.8 + 0.2 * math.sin(k * 2.1 - second * 9)))
+        if head < 1 and front[0]:
+            add_light(img, float(px[0, 0]), float(px[0, 1]), H * 0.030, GOLD, fade)
 
     def _map(self, view: tuple[float, float, float], supersample: float):
         import numpy as np
@@ -371,8 +419,11 @@ class Opener:
         local = datetime.fromtimestamp(self.now, timezone.utc).astimezone(_zone(self.loc.get("timezone", "UTC")))
         facts = "%.2f°%s  %.2f°%s   %s" % (abs(self.lat), "N" if self.lat >= 0 else "S", abs(self.lon),
                                           "E" if self.lon >= 0 else "W", local.strftime("%a %d %b %H:%M"))
+        in_feet = self.loc.get("country") in IN_FEET
         if self.elevation is not None:
-            facts += "   %s M ABOVE SEA LEVEL" % format(max(0, round(self.elevation)), ",")
+            below = self.elevation <= -2                 # nearer to the sea the heights are not that exact
+            height = round(abs(self.elevation if below else max(0, self.elevation)) * (FEET if in_feet else 1))
+            facts += f"   {height:,} {'FT' if in_feet else 'M'} {'BELOW' if below else 'ABOVE'} SEA LEVEL"
         size = max(16, int(64 * s))
         while size > 16 and d.textlength(name, font=_font(size)) > w * 0.8:
             size -= 2
@@ -385,11 +436,12 @@ class Opener:
         d.text((x0, y0 + size + 50 * s), facts, font=_font(max(10, int(24 * s))), fill=(210, 220, 228, a))
         # scale bar, so the zoom has a size
         goal = width_m * 0.16
-        unit = 10 ** math.floor(math.log10(goal))
-        bar = max(m * unit for m in (1, 2, 5) if m * unit <= goal)
-        px_len = bar / width_m * w
+        metres, sign = (1000 * MILE_KM, "mi") if in_feet and goal >= 1000 * MILE_KM else (1 / FEET, "ft") if in_feet else (1000, "km") if goal >= 1000 else (1, "m")
+        unit = 10 ** math.floor(math.log10(goal / metres))
+        bar = max(m * unit for m in (1, 2, 5) if m * unit <= goal / metres)
+        px_len = bar * metres / width_m * w
         bx, by = w - 50 * s - px_len, h - 110 * s
-        text = "%d km" % (bar / 1000) if bar >= 1000 else "%d m" % bar
+        text = "%d %s" % (bar, sign)
         d.line([(bx, by), (bx + px_len, by)], fill=(230, 236, 240, a), width=max(1, int(4 * s)))
         d.text((bx, by - 34 * s), text, font=_font(max(10, int(24 * s))), fill=(230, 236, 240, a))
 
@@ -447,15 +499,17 @@ def _held(fps: float) -> int:
 
 
 def opener_painter(job: dict):
-    op = Opener(job["loc"], job["now"], tuple(job["size"]))
+    op = Opener(job["loc"], job["now"], tuple(job["size"]), home=job.get("home"))
     return lambda i: op.frame(i / job["fps"])
 
 
 def render_opener(loc: dict, now: float, size: tuple[int, int], fps: float,
-                  run_id: str = "") -> tuple[Clip, list[str]]:
+                  run_id: str = "", home: tuple | None = None) -> tuple[Clip, list[str]]:
+    """``home``: where the traveller of Santa mode lives, (name, lat, lon), for a trail on the globe."""
     import time
 
     from . import drawing
+    from .geo import haversine_km
 
     started = time.perf_counter()
     op = Opener(loc, now, size)               # fetches the map; the helpers read the saved copy
@@ -463,8 +517,10 @@ def render_opener(loc: dict, now: float, size: tuple[int, int], fps: float,
         log.info("[DMM.globe] %s", note)
     out = paths.sub_dir("clips", run_id) / "opener.mp4" if run_id else paths.sub_dir("clips") / "opener.mp4"
     job = {"kind": "opener", "loc": dict(loc), "now": now, "fps": fps, "size": list(size), "count": round(OPENER_S * fps)}
+    if home and haversine_km(op.lat, op.lon, *home[1:]) >= TRAIL_LEAST_KM:
+        job["home"] = [float(v) for v in home[1:]]
     n = _write_clip(drawing.pictures(job), size, fps, 1, out)
-    return _clip("opener", out, n, fps, started), op.credits
+    return _clip("opener", out, n, fps, started, MAP_SANTA_LABEL if "home" in job else MAP_LABEL), op.credits
 
 
 def flyover_painter(job: dict):

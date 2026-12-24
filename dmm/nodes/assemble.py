@@ -81,6 +81,7 @@ def _closing(bundle: dict, now: float, seconds: float, size: tuple, fps: float) 
 
     from .. import day, drawing, films, globe, paths
     from ..contracts import SRC_SATELLITE, SRC_SYNTHETIC, SYNTHETIC_LABEL
+    from ..geo import setting_of
     from ..providers.cameras import GIBS_CREDIT
 
     started, loc, run_id = time.perf_counter(), bundle["location"], bundle.get("run_id", "")
@@ -102,18 +103,32 @@ def _closing(bundle: dict, now: float, seconds: float, size: tuple, fps: float) 
         held = max(1, round(fps / 12.5))
         job = {"kind": "sky_day", "lat": loc["lat"], "lon": loc["lon"], "start": now, "end": now + 1, "part": [0, 1],
                "hours": {"time": [now - 3600, now + 3600], **{k: [weather.get(k)] * 2 for k in day.SERIES}},
-               "marine": (lanes.get("marine") or {}).get("data"), "seed": 1, "size": list(size),
+               "marine": (lanes.get("marine") or {}).get("data"), "setting": setting_of(loc), "seed": 1, "size": list(size),
                "count": max(2, math.ceil(seconds * fps / held))}
         frames = globe._write_clip(drawing.pictures(job), size, fps, held, out)
         clip.update(frames=frames, fps=fps, source_kind=SRC_SYNTHETIC, label=SYNTHETIC_LABEL)
     return [dict(clip, seconds_to_render=round(time.perf_counter() - started, 3))], credits
 
 
+def _from_above(bundle: dict, now: float, seconds: float, size: tuple, fps: float) -> tuple[list, list]:
+    """The town from the air, or the region from space where there is none, or the pictures
+    of this run once more. Returns (clips, credits)."""
+    from .. import globe
+
+    loc, run_id = bundle["location"], bundle.get("run_id", "")
+    weather = (bundle.get("lanes", {}).get("weather") or {}).get("data") or {}
+    made = globe.render_flyover(loc, weather, now, seconds, size, fps, run_id)
+    if made:
+        return [made[0]], list(made[1])
+    clips, owed = _closing(bundle, now, seconds, size, fps)
+    return clips or _closing_zooms(run_id, seconds, size, fps), owed
+
+
 def _ending(bundle: dict, now: float, missing: float, size: tuple, fps: float) -> tuple[list, list]:
     """Clips for the narration that outlasts the shots: the town from the air (or
     the region from space where there is none), then the ground under it cut open.
     Returns (clips, credits)."""
-    from .. import globe, ground
+    from .. import ground
     from ..assemble.mux import CROSSFADE_S
 
     loc, run_id, need, below = bundle["location"], bundle.get("run_id", ""), missing + CROSSFADE_S + 0.5, None
@@ -124,13 +139,7 @@ def _ending(bundle: dict, now: float, missing: float, size: tuple, fps: float) -
             return [below[0]], below[1]
         if below:
             need += CROSSFADE_S - ground.SLICE_S
-    weather = (bundle.get("lanes", {}).get("weather") or {}).get("data") or {}
-    made = globe.render_flyover(loc, weather, now, need, size, fps, run_id)
-    if made:
-        clips, owed = [made[0]], list(made[1])
-    else:
-        clips, owed = _closing(bundle, now, need, size, fps)
-        clips = clips or _closing_zooms(run_id, need, size, fps)
+    clips, owed = _from_above(bundle, now, need, size, fps)
     if below:
         clips, owed = [*clips, below[0]], owed + below[1]
     return clips, owed
@@ -152,7 +161,7 @@ def _reveal(run_id: str, voice: dict) -> float | None:
 def _with_map_clips(clips: list, voice: dict, bundle: dict | None, opener: bool, fill: bool) -> tuple[list, dict | None]:
     """Add the shared globe opener, and the ending when the narration is longer
     than the picture. Returns new clips and a bundle with their credits."""
-    if not clips or not bundle or not (opener or fill):
+    if not clips or not bundle or not (opener or fill or bundle.get("santa")):
         return clips, bundle
     import time
 
@@ -163,19 +172,30 @@ def _with_map_clips(clips: list, voice: dict, bundle: dict | None, opener: bool,
     fps = float(clips[0].get("fps") or 24)
     loc, now, run_id = bundle["location"], bundle.get("created_at") or time.time(), bundle.get("run_id", "")
     out, credits = list(clips), list(bundle.get("credits", []))
+
+    def still_missing() -> float:
+        shown = sum(float(c.get("frames", 0)) / float(c.get("fps") or fps) for c in out) - CROSSFADE_S * (len(out) - 1)
+        return float(voice.get("seconds", 0)) - shown
+
     if opener:
-        clip, owed = globe.render_opener(loc, now, size, fps, run_id)
+        clip, owed = globe.render_opener(loc, now, size, fps, run_id, (bundle.get("santa") or {}).get("home"))
         out.insert(0, clip)
         credits += [c for c in owed if c not in credits]
     if fill or bundle.get("santa"):
-        shown = sum(float(c.get("frames", 0)) / float(c.get("fps") or fps) for c in out) - CROSSFADE_S * (len(out) - 1)
-        missing = float(voice.get("seconds", 0)) - shown
+        missing = still_missing()
         if bundle.get("santa"):              # the flight is the end of the story, so it always comes
             from .. import flight
 
+            rest = missing + CROSSFADE_S + 0.8 - flight.LONGEST_S
+            if fill and rest > 0:            # few shots: a look from above first, not one endless flight
+                more, owed = _from_above(bundle, now, max(SHORTEST_VIEW_S, rest + CROSSFADE_S), size, fps)
+                out += more
+                credits += [c for c in owed if c not in credits]
+                missing = still_missing()
             reveal = _reveal(run_id, voice)
+            begins = float(voice.get("seconds", 0)) - missing - CROSSFADE_S
             clip, owed = flight.render_flight(bundle, now, missing + CROSSFADE_S + 0.8, size, fps,
-                                              None if reveal is None else reveal - (shown - CROSSFADE_S))
+                                              None if reveal is None else reveal - begins)
             out.append(clip)
             credits += [c for c in owed if c not in credits]
         elif missing > 1.0:
@@ -245,7 +265,7 @@ class DMMAssemble:
         from ..acceptance import check_clips
         from ..assemble import mux_report
         from ..hud import burn_overlays
-
+        from ..paths import redact
         from ..stagelog import read as read_stages
         from ..stagelog import stage
 
@@ -263,9 +283,12 @@ class DMMAssemble:
                 weather = ((bundle or {}).get("lanes", {}).get("weather") or {}).get("data") or {}
                 total = sum(float(c.get("frames", 0)) / float(c.get("fps") or 24) for c in burned)
                 music_wav = write_bed(max(total, float(voice.get("seconds", 0))) + 2.0, weather, bells=bool((bundle or {}).get("santa")))
-            rel = mux_report(burned, voice, music_wav, filename)
+            rel = mux_report(burned, voice, music_wav, filename, (bundle or {}).get("credits") or ())
             if (bundle or {}).get("santa"):
-                _postcard(burned[-1], rel, bundle.get("credits", []))
+                try:
+                    _postcard(burned[-1], rel, bundle.get("credits", []))
+                except Exception as exc:  # noqa: BLE001 -- the report itself is finished
+                    log.warning("[DMM.assemble] no postcard: %s: %s", type(exc).__name__, redact(str(exc)))
         if run_id:
             from ..record import write_stage
 

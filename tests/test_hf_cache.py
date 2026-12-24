@@ -34,6 +34,23 @@ def test_posix_takes_models_adjacent():
     assert _choose(platform="linux", adjacent="/opt/comfy/models/huggingface")[0] == "/opt/comfy/models/huggingface"
 
 
+def test_a_models_folder_that_cannot_be_written_to_gives_way_to_the_user_cache():
+    for system in ("linux", "win32"):
+        chosen, logs = _choose(platform=system, write_probe=lambda p: ".cache" in p)
+        assert chosen == "C:\\u\\.cache\\huggingface" and "write probe" in logs[0]
+    assert _choose(write_probe=lambda p: False)[0] is None
+
+
+def test_the_command_in_the_log_can_be_pasted(monkeypatch):
+    """PowerShell takes a quoted program for a piece of text, unless an ampersand stands before it."""
+    monkeypatch.setattr(hf_cache.sys, "platform", "win32")
+    line = hf_cache.command_line
+    assert line("C:\\py\\python.exe", "C:\\my nodes\\get_models.py", "--qwen") == 'C:\\py\\python.exe "C:\\my nodes\\get_models.py" --qwen'
+    assert line("C:\\Users\\Jane Doe\\python.exe", "x.py") == '& "C:\\Users\\Jane Doe\\python.exe" x.py'
+    monkeypatch.setattr(hf_cache.sys, "platform", "linux")
+    assert line("/home/jane doe/python", "x.py") == '"/home/jane doe/python" x.py'
+
+
 def test_nothing_fits_leaves_it_unset():
     long = "C:\\" + "x" * 60
     assert _choose(adjacent=long, user_cache=long)[0] is None
@@ -46,6 +63,23 @@ def test_room_matches_longest_tail():
 def test_pin_leaves_operator_value(monkeypatch):
     monkeypatch.setenv("HF_HOME", "/somewhere/hf")
     assert hf_cache.pin_hf_home() == "/somewhere/hf"
+
+
+def test_the_nodes_look_where_the_download_script_puts_the_files(tmp_path, monkeypatch):
+    """get_models.py runs in a process of its own, so what it sets there ComfyUI never sees."""
+    for name in ("HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(hf_cache, "_user_hf_cache", lambda: str(tmp_path / "user"))
+    monkeypatch.setattr(hf_cache, "_models_beside", lambda here: str(tmp_path / "comfy" / "models" / "huggingface"))
+    monkeypatch.setattr(hf_cache, "_long_paths_enabled", lambda: True)
+    nodes_look_in = hf_cache.hub_cache_dirs()
+    hf_cache.pin_hf_home()
+    assert hf_cache.hub_cache_dir() in nodes_look_in and "comfy" in str(hf_cache.hub_cache_dir())
+    monkeypatch.delenv("HF_HOME")
+    snap = tmp_path / "comfy" / "models" / "huggingface" / "hub" / "models--org--voice" / "snapshots" / ("c" * 40)
+    snap.mkdir(parents=True)
+    (snap / "voice.onnx").write_bytes(b"x")
+    assert hf_cache.local_snapshot("org/voice", ("voice.onnx",)) == snap
 
 
 def test_local_snapshot(tmp_path, monkeypatch):

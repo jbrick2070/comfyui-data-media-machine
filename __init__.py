@@ -1,12 +1,11 @@
-"""Data Media Machine 4.0 for ComfyUI.
+"""Data Media Machine for ComfyUI.
 
 Turns any place on Earth into a short local report: nearest live cameras
 first, then weather, flights and hazards, voiced locally and cut to video.
 Every data feed is free and needs no account or key.
 
-Status: 4.0 is under construction. The v3.7 code
-lives in legacy_v37/ for reference while it is ported; that folder is not
-shipped and is not loaded. The released v3.7 stays on the main branch.
+The old v3.7 code is kept in legacy_v37/ for reference; that folder is not
+shipped and is not loaded.
 
 Loading rules for this pack:
   * Only the standard library at module scope; heavy imports inside nodes.

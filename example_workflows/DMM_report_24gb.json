@@ -150,7 +150,8 @@
     0,
     "fixed",
     true,
-    "off"
+    "off",
+    false
    ]
   },
   {
@@ -419,8 +420,8 @@
    "DMM_BUNDLE"
   ]
  ],
- "groups": [],
  "config": {},
+ "groups": [],
  "extra": {
   "dmm_tier": "24gb"
  },

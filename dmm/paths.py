@@ -9,7 +9,11 @@ package is used.
 """
 from __future__ import annotations
 
+import contextlib
+import os
 import re
+import sys
+import tempfile
 from pathlib import Path
 
 _PACK_NAME = "data_media_machine"
@@ -71,7 +75,32 @@ def from_rel(rel: str) -> Path:
     return p
 
 
-_PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/]|/)(?:[^\s'\"<>|]+[\\/])+[^\s'\"<>|]*")
+_PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\|/)(?:[^\s'\"<>|]+[\\/])+[^\s'\"<>|]*")
+
+
+def _known_folders() -> list[str]:
+    """This computer's own folders, the longest first."""
+    found = [Path(__file__).resolve().parents[1], sys.prefix, sys.base_prefix, os.path.expanduser("~"), tempfile.gettempdir(),
+             "C:\\Program Files", "C:\\Program Files (x86)"]
+    with contextlib.suppress(Exception):         # outside ComfyUI there is no folder_paths
+        import folder_paths  # type: ignore  # provided by ComfyUI
+
+        found += [folder_paths.base_path, folder_paths.models_dir, folder_paths.get_output_directory()]
+    with contextlib.suppress(Exception):
+        from . import hf_cache
+
+        found += [folder for hub in hf_cache.hub_cache_dirs() for folder in (hub, hub.parent)]
+    return sorted({str(f).rstrip("\\/") for f in found if f and " " in str(f)}, key=len, reverse=True)
+
+
+def _without_spaces(text: str) -> str:
+    """A path is read up to the first space, so the known folders that have one lose it."""
+    for folder in _known_folders():
+        start = "/" if folder.startswith("/") else folder[:2] if folder.startswith("\\\\") else folder[:3]
+        parts = [re.escape(p) for p in re.split(r"[\\/]+", folder) if p]
+        text = re.sub({"/": "/", "\\\\": r"\\{2,4}"}.get(start, "") + r"[\\/]+".join(parts) + r"(?=[\\/]|$|['\"\s:,;)]|\.(?!\w))",
+                      lambda _m, start=start: start + "folder", text, flags=re.IGNORECASE if sys.platform == "win32" else 0)
+    return text
 
 
 def redact(text: str) -> str:
@@ -80,4 +109,4 @@ def redact(text: str) -> str:
     def _one(m: re.Match) -> str:
         tail = re.split(r"[\\/]", m.group(0).rstrip("\\/"))[-1]
         return "<path>/" + tail if tail else "<path>"
-    return _PATH_RE.sub(_one, str(text))
+    return _PATH_RE.sub(_one, _without_spaces(str(text)))

@@ -11,7 +11,7 @@ import random
 from dataclasses import dataclass
 from functools import lru_cache
 
-from . import sleigh
+from . import geo, sleigh
 
 #: The scenes and when each one ends, as a share of the whole flight.
 SCENES = (("chase", 0.36), ("corner", 0.55), ("stop", 0.84), ("farewell", 1.0))
@@ -24,8 +24,10 @@ ROUTE_M, STEP_M, SHORTEST_M = 460.0, 1.0, 120.0
 TURN_MOST = math.radians(55)
 BESIDE_M = 120.0
 DUST = (255, 224, 150)
-#: How long a flight may last, in seconds.
+#: How long a flight lasts at least, and the length from which other views come before it.
 SHORTEST_S, LONGEST_S = 20.0, 45.0
+#: The stop with the last present comes within this part of the flight.
+STOP_FROM, STOP_UNTIL = 0.34, 0.72
 #: The credits stay up for this long at the end, not over the whole flight.
 CREDITS_S = 6.0
 #: The camera looks straight at the traveller, however little sky that leaves.
@@ -37,6 +39,7 @@ class Route:
     points: object          # (n, 2), one metre apart
     roof: object            # (n,) tallest roof within reach of the traveller, 0 where there is none
     around: object          # (n,) the usual height of the houses beside the way
+    street: bool = True     # whether it follows one
 
 
 # ---------------- the way ----------------
@@ -133,7 +136,7 @@ def _follow(ways: list, start: int, forward: bool, length: float):
 
 def find_route(place, length: float = ROUTE_M) -> Route:
     """The best street of the place: wide, near the middle, with houses along it and few
-    bends. With no street long enough, a straight line over the middle."""
+    bends. With no street long enough, a straight line with as few houses in the way as can be."""
     import numpy as np
 
     houses = np.array([b.centre for b in place.buildings]) if place.buildings else np.zeros((0, 2))
@@ -153,35 +156,78 @@ def find_route(place, length: float = ROUTE_M) -> Route:
                 lined = float(np.minimum((gap < 45).sum(axis=0), 4).mean() / 4)
                 turns = np.unwrap(np.arctan2(*np.diff(line[::3], axis=0).T[::-1])) if len(line) > 9 else np.zeros(2)
                 bends = float(np.abs(np.diff(turns)).sum())
-                sights = sum(1 for _n, x, y in place.landmarks if np.hypot(mids[:, 0] - x, mids[:, 1] - y).min() < BESIDE_M)
-                score = 2.2 * lined + 1.6 * long / length + 0.05 * ways[k][0] + 0.12 * min(sights, 4) - 0.18 * bends - float(np.hypot(*mids.T).mean()) / 1500
+                seen = mids[2:-4] if len(mids) > 8 else mids         # nobody travels the very ends
+                beside = [np.hypot(seen[:, 0] - x, seen[:, 1] - y).min() < BESIDE_M for _n, x, y in place.landmarks]
+                sights = 0.12 * min(sum(beside), 4) + 0.35 * min(sum(beside[:5]), 2)          # the first five are the best known
+                score = 2.2 * lined + 1.6 * long / length + 0.05 * ways[k][0] + sights - 0.18 * bends - float(np.hypot(*mids.T).mean()) / 1500
                 if best is None or score > best[0]:
                     best = (score, line)
         if best is not None and best[0] > 2.4:
             break
-    if best is None:
-        line = np.array([(-length / 2, -30.0), (length / 2, 30.0)])
-    else:
-        line = best[1]
+    line = best[1] if best else _open_line(place, length)
     points = _soften(_spread(line, STEP_M), 11.0)
     roof = roofs_near(place.buildings, points, 5.0)
     near = [np.sort(np.array([b.height for b in place.buildings if math.hypot(b.centre[0] - x, b.centre[1] - y) < 60]) if place.buildings else np.zeros(0))
             for x, y in points[::20]]
     usual = np.array([float(h[len(h) // 2]) if len(h) else 0.0 for h in near])
-    return Route(points, roof, np.interp(np.arange(len(points)), np.arange(len(usual)) * 20, usual))
+    return Route(points, roof, np.interp(np.arange(len(points)), np.arange(len(usual)) * 20, usual), best is not None)
 
 
-def sights_beside(place, route: Route, most: int = 2) -> list[str]:
-    """Named sights beside the way, in the order they are passed. Only names a voice for
-    English can try, so Latin letters."""
+def _open_line(place, length: float):
+    """The straight line near the middle with the fewest houses in the way, the nearest of equals."""
+    import numpy as np
+
+    lines = []
+    for off in (0.0, 60.0, -60.0, 130.0, -130.0, 220.0, -220.0):
+        for turn in np.arange(12) * math.pi / 12 + 0.13:
+            ahead = np.array((math.cos(turn), math.sin(turn)))
+            middle = np.array((-ahead[1], ahead[0])) * off
+            lines.append(np.array([middle - ahead * length / 2, middle + ahead * length / 2]))
+    if not place.buildings:
+        return lines[0]
+    return min(lines, key=lambda line: int((roofs_near(place.buildings, _spread(line, 4.0), 6.0) > 0).sum()))      # the first of equals
+
+
+def _pace(team: str, look: dict, way: str) -> tuple[float, float, float]:
+    """(metres a second, length, height) of a team."""
+    import numpy as np
+
+    points = sleigh.build(team, look, None).points
+    long = float(np.ptp(points[:, 0]))
+    return SPEED[way] * (0.62 if way == "street" and long < 2.5 else 1.0), long, float(points[:, 2].max())
+
+
+def _beside(place, route: Route) -> list[tuple[float, int, str]]:
+    """(distance, metres along the way, name) of every named sight near the way, the best known first."""
     import numpy as np
 
     rows = []
     for name, x, y in place.landmarks:
         gap = np.hypot(route.points[:, 0] - x, route.points[:, 1] - y)
-        if gap.min() < BESIDE_M and all(ord(c) < 0x250 for c in name) and len(name) <= 40:
+        if gap.min() < BESIDE_M:
             rows.append((float(gap.min()), int(gap.argmin()), name))
-    return [name for _at, name in sorted((at, name) for _gap, at, name in sorted(rows)[:most])]
+    return rows
+
+
+def sights_on_the_way(place, team: str, look: dict, way: str, route: Route | None = None) -> list[str]:
+    """Up to two named sights that a flight of any length passes before its stop, in that
+    order. Only names a voice for English can try, so Latin letters."""
+    route = route or find_route(place)
+    speed, long, _tall = _pace(team, look, way)
+    first, last = _start(route, long), len(route.points) - 2 * speed - long - 20      # the ends of a route are never travelled
+    rows = [(at, name) for _gap, at, name in _beside(place, route) if first <= at <= last and all(ord(c) < 0x250 for c in name) and len(name) <= 40]
+    sure = speed * STOP_FROM * SHORTEST_S
+    return [name for _at, name in sorted([*rows[:1], *[row for row in rows[1:] if abs(row[0] - rows[0][0]) <= sure][:1]])]
+
+
+def _start(route: Route, long: float) -> float:
+    """Metres along the way where a team of that length begins: the camera needs room behind it."""
+    return min(_room(long) + long, len(route.points) * 0.25)
+
+
+def _room(long: float) -> float:
+    """How far behind a team of that length the camera stays."""
+    return 11.0 + 1.15 * long
 
 
 def _landing(place, route: Route, long: float) -> tuple:
@@ -277,31 +323,36 @@ class Flight:
     WORKED_OUT = ("track", "height", "eye_height", "stop", "climb", "corner", "side")
 
     def __init__(self, place, team: str, look: dict, way: str, seconds: float, reveal: float | None = None, ask: bool = False,
-                 worked_out: dict | None = None):
+                 worked_out: dict | None = None, sights: list | tuple = ()):
         import numpy as np
 
         self.place, self.team, self.look, self.way, self.seconds = place, team, look, way, seconds
-        points = sleigh.build(team, look, None).points
-        self.long, self.tall = float(np.ptp(points[:, 0])), float(points[:, 2].max())
-        self.speed = SPEED[way] * (0.62 if way == "street" and self.long < 2.5 else 1.0)
-        self.back = 11.0 + 1.15 * self.long          # how far behind the camera stays
+        self.speed, self.long, self.tall = _pace(team, look, way)
+        self.back = _room(self.long)
         ends = [share * seconds for _name, share in SCENES]
         if reveal is not None:                         # the stop fits the words
-            stop = min(max(reveal, 0.34 * seconds), 0.72 * seconds)
+            stop = min(max(reveal, STOP_FROM * seconds), STOP_UNTIL * seconds)
             ends[1], ends[0] = stop, stop * 0.62
             ends[2] = max(stop + 5.0, seconds - max(3.5, 0.16 * seconds))
         self.scenes = [(name, a, b) for (name, _), a, b in zip(SCENES, [0.0, *ends], [*ends[:-1], seconds])]
         need = self.speed * (ends[1] + 2) + self.back + 2 * self.long + 20
-        self.route = Route(*(np.array(v) for v in worked_out["route"])) if worked_out else find_route(place)
+        self.route = Route(*(np.array(v) for v in worked_out["route"])) if worked_out else self._from_the_sights(find_route(place), need, sights)
         self.speed *= min(1.0, (len(self.route.points) - 1) / need)
         self.place = neighbourhood(place, self.route, ask)
-        self.first = min(self.back + self.long, len(self.route.points) * 0.25)
+        self.first = _start(self.route, self.long)
         if worked_out:
             for name in self.WORKED_OUT:
                 value = worked_out[name]
                 setattr(self, name, np.array(value) if name in ("track", "height", "eye_height") else value)
         else:
             self._work_out(ends)
+
+    def _from_the_sights(self, route: Route, need: float, sights) -> Route:
+        """The part of the way that begins at the sights the story names, as far as that leaves
+        a way long enough. Who walks sees only a quarter of it."""
+        at = [metres for _gap, metres, name in _beside(self.place, route) if name in sights]
+        skip = int(max(0, min(min(at, default=0) - self.back - self.long, len(route.points) - 1 - need)))
+        return Route(route.points[skip:], route.roof[skip:], route.around[skip:], route.street)
 
     def worked_out(self) -> dict:
         def plain(value):
@@ -591,7 +642,7 @@ class Figure:
         still = scene == "stop"
         stride = None if still and t - a > 1.6 else (t * STRIDES_S[flight.way]) % 1.0
         arms = 1.0 if (scene == "stop" and t - a > OPENED * (b - a) + 1.0) or scene == "farewell" else 0.0
-        look = dict(flight.look, scarf=True) if flight.opened(t) else flight.look
+        look = dict(flight.look, unpacked=True) if flight.opened(t) else flight.look
         self.mesh = sleigh.moved(sleigh.build(flight.team, look, stride, 1.0, arms), (x, y, z), turn=heading, pitch=nose, roll=roll)
         half = flight.long * 0.42
         up = z + flight.tall * 0.4
@@ -659,7 +710,7 @@ def painter(job: dict):
     from .hud import _font
 
     size, fps, held, santa = tuple(job["size"]), job["fps"], job["held"], job["santa"]
-    place = day.town(float(job["loc"]["lat"]), float(job["loc"]["lon"]))
+    place = day.town(float(job["loc"]["lat"]), float(job["loc"]["lon"])) if job.get("worked_out") else None
     wind = wind_of(santa["weather"])
     if place is None:
         return _sea_painter(job, wind)
@@ -685,6 +736,13 @@ def light_at(job: dict):
     return sleigh.MOONLIGHT if sun_position(job["loc"]["lat"], job["loc"]["lon"], job["santa"]["at"])[0] < -2 else sleigh.DAYLIGHT
 
 
+def _sea_turn(seconds: float, reveal: float | None) -> float:
+    """When the second pass in front of the sky begins: early enough that the traveller is in
+    the middle of the picture, for the postcard, before the credits come up."""
+    first = 0.35 * seconds
+    return min(max(reveal or 0.45 * seconds, first), max(first, min(0.6 * seconds, seconds - CREDITS_S - 5.0)))
+
+
 def _sea_painter(job: dict, wind: tuple):
     """Where there is no map: two passes in front of the sky, far and then close, the second
     with the last present opened."""
@@ -695,16 +753,16 @@ def _sea_painter(job: dict, wind: tuple):
     weather, H = santa["weather"], size[1]
     alt = sun_position(loc["lat"], loc["lon"], santa["at"])[0]
     key, light = synthetic_still._sky_key(alt > -6, weather.get("cloud_pct"), weather.get("condition") or "", -6 < alt < 7), light_at(job)
-    turn = min(max(job.get("reveal") or 0.45 * seconds, 0.35 * seconds), 0.6 * seconds)
+    turn = _sea_turn(seconds, job.get("reveal"))
     ground = santa["way"] == "street"                 # who does not fly stays on the ground
     first = visitor.Crossing(santa, size, turn, 0.11 * H, lambda u: H * (0.60 if ground else 0.30 + 0.05 * math.sin(6 * u)))
     then = visitor.Crossing(santa, size, seconds - turn, 0.27 * H, lambda u: H * (0.62 if ground else 0.42 - 0.12 * u), 1.2, -0.2)
-    then.scarf = True
+    then.unpacked = True
 
     def picture(i: int):
         t = i * job["held"] / job["fps"]
         img = synthetic_still.scene(weather, key, loc["lat"], loc["lon"], santa["at"], size, seed=3, marine=job.get("marine"),
-                                    drift=0.01 * t, phase=t).convert("RGB")
+                                    drift=0.01 * t, phase=t, setting=geo.setting_of(loc)).convert("RGB")
         now, moment = (first, t) if t < turn else (then, t - turn)
         now.paint(img, moment, wind, light, ink=1.0)
         return img
@@ -714,18 +772,20 @@ def _sea_painter(job: dict, wind: tuple):
 
 def render_flight(bundle: dict, now: float, seconds: float, size: tuple, fps: float, reveal: float | None) -> tuple[dict, list]:
     """The clip that ends a report in Santa mode, and the credits it owes. ``reveal`` is the
-    second of the clip at which the voice comes to the last present."""
+    second of the clip at which the voice comes to the last present. Where the
+    story was told without a map, the flight is in front of a plain sky."""
     import time
 
     from . import day, drawing, globe, paths
     from .contracts import SANTA_LABEL, SANTA_SKY_LABEL
 
     started, loc, santa, run_id = time.perf_counter(), bundle["location"], bundle["santa"], bundle.get("run_id", "")
-    seconds, held = min(LONGEST_S, max(SHORTEST_S, seconds)), globe._held(fps)
-    place = day.town(loc["lat"], loc["lon"])
-    stop, ready = 0.55 * seconds if reveal is None else reveal, None
+    seconds, held = max(SHORTEST_S, seconds), globe._held(fps)
+    place = day.town(loc["lat"], loc["lon"]) if santa.get("mapped") else None
+    turn, ready = _sea_turn(seconds, reveal), None
+    stop = turn + 0.5 * (seconds - turn)             # without a map: the middle of the second pass
     if place:                                        # asks for the roofs once, so the helpers find them kept
-        flight = Flight(place, santa["team"], santa["look"], santa["way"], seconds, reveal, ask=True)
+        flight = Flight(place, santa["team"], santa["look"], santa["way"], seconds, reveal, ask=True, sights=santa.get("sights") or ())
         _name, a, b = flight.scenes[2]
         stop = a + 0.75 * (b - a)
         ready = flight.worked_out()

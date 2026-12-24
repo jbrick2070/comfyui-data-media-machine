@@ -15,7 +15,7 @@ import enum
 
 #: What every missing-weight message tells the user to run. Nodes never
 #: download; provisioning is a separate, explicit step.
-PROVISION_HINT = ("run `python scripts/dmm_provision.py` to fetch and verify the model files "
+PROVISION_HINT = ("run `python scripts/dmm_provision.py --comfy-root C:\\ComfyUI` (your own ComfyUI folder) to fetch and verify the model files "
                   "(scripts/ is in the GitHub copy of this pack, not in the Manager install)")
 
 
@@ -67,16 +67,16 @@ class ModelFilesMissing(RuntimeError):
     it never offers to download.
     """
 
-    def __init__(self, tier: str, missing):
+    def __init__(self, tier: str, missing, options: str = ""):
         self.tier = tier
         self.missing = list(missing)
-        hint = PROVISION_HINT.replace("dmm_provision.py", "dmm_provision.py --tier " + tier)
+        hint = PROVISION_HINT.replace("ComfyUI`", "ComfyUI %s`" % (options or "--tier " + tier))
         lines = ["  - models/%s/%s (%s)" % (sub, name, problem)
                  for name, sub, problem in self.missing]
         super().__init__(
-            "The %s video lane cannot start: %d model file(s) missing or incomplete:\n%s\n"
+            "%s cannot start: %d model file(s) missing or incomplete:\n%s\n"
             "Nodes never download models. Close ComfyUI and %s, then start ComfyUI again."
-            % (tier, len(self.missing), "\n".join(lines), hint))
+            % (tier if options else "The %s video lane" % tier, len(self.missing), "\n".join(lines), hint))
 
 
 __all__ = ["PROVISION_HINT", "EngineUsabilityReason", "EngineUnusable", "ModelFilesMissing"]

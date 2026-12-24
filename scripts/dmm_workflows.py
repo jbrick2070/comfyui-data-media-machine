@@ -1,9 +1,9 @@
-"""Build the shipped example workflows, one per VRAM tier.
+"""Build the shipped example workflows: one per VRAM tier, and one with Santa mode on.
 
     python scripts/dmm_workflows.py            # writes example_workflows/*.json
     python scripts/dmm_workflows.py --check    # fails if a file is out of date
 
-The graph is defined once here (``graph(tier, place)``) and rendered two ways:
+The graph is defined once here (``graph(tier)``) and rendered two ways:
 the ComfyUI editor format saved to example_workflows/, and the API prompt
 format the soak script posts to a local ComfyUI.  Node inputs are read from the
 pack's own INPUT_TYPES, so a renamed input breaks the build, not the user.
@@ -19,6 +19,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 OUT_DIR = REPO / "example_workflows"
 TIERS = ("16gb", "24gb", "8gb_lite")
+SANTA = "santa"            # not a tier: the 16gb graph as a Christmas story, fast and without a language model
 SEED_NAMES = {"seed", "noise_seed"}
 FAST = "fast (no AI)"      # what DMM Render does unless an AI video model is picked
 
@@ -28,7 +29,30 @@ TIER_SETTINGS = {
     "16gb": {"llm_rewrite": True, "shots": 3},
     "24gb": {"llm_rewrite": True, "shots": 4},
     "8gb_lite": {"llm_rewrite": False, "shots": 3},
+    SANTA: {"llm_rewrite": False, "shots": 3, "tier": "16gb", "santa_mode": "today", "filename": "dmm_santa_report"},
 }
+PLACES = {SANTA: "Helsinki, FI"}
+# Where the nodes stand: (x, y, width, height).  Three workflows run left to right.
+ROW = {1: (0, 0), 2: (340, 0), 3: (680, 0), 4: (1040, 0), 5: (1040, 360), 6: (1400, 0), 7: (1760, 0)}
+PLAIN = {n: {"at": (x, y, 320, 160)} for n, (x, y) in ROW.items()}
+# The Santa one is a Christmas tree, read from the top down: a star, two rows of branches and a trunk.
+GOLD, GREEN, RED, BROWN = (("#9a7a1c", "#5f4b12"), ("#1f6b3f", "#12402a"), ("#9b2230", "#5f141d"), ("#6b4a2e", "#40291a"))
+TREE = {
+    1: {"at": (600, 0, 340, 210), "colors": GOLD},
+    2: {"at": (400, 330, 340, 110), "colors": GREEN},
+    3: {"at": (800, 330, 340, 260), "colors": RED},
+    5: {"at": (200, 710, 340, 150), "colors": GREEN},
+    4: {"at": (600, 710, 340, 150), "colors": RED},
+    6: {"at": (1000, 710, 340, 110), "colors": GREEN},
+    7: {"at": (600, 985, 340, 220), "colors": BROWN},
+}
+TREE_ROWS = [      # title, (x, y, width, height), color
+    ("\u2605 Pick a place", (560, -90, 420, 330), "#b58b1b"),
+    ("Its real weather, map and sky, and who visits", (360, 240, 820, 380), "#2f8f57"),
+    ("What you see, read and hear", (160, 620, 1220, 270), "#2f8f57"),
+    ("The film", (560, 890, 420, 345), "#6b4a2e"),
+]
+LOOKS = {SANTA: (TREE, TREE_ROWS)}
 
 
 def load_pack():
@@ -43,20 +67,23 @@ def load_pack():
     return mod
 
 
-def graph(tier: str, place: str = "Los Angeles, US", seed: int = 0, video_model: str = FAST) -> list:
-    """Nodes as (id, class, {input: value or (src_id, src_slot)}), in run order."""
-    s = TIER_SETTINGS[tier]
+def graph(kind: str, place: str = "", seed: int = 0, video_model: str = FAST) -> list:
+    """Nodes as (id, class, {input: value or (src_id, src_slot)}), in run order. ``kind`` is a tier or ``SANTA``."""
+    s = TIER_SETTINGS[kind]
+    tier, place = s.get("tier", kind), place or PLACES.get(kind, "Los Angeles, US")
     return [
         (1, "DMM_Locate", {"place": place, "radius_km": 50.0, "allow_online_lookup": True,
                             "random_place": False, "seed": 0}),
         (2, "DMM_Gather", {"location": (1, 0), "deadline_s": 30, "include_flights": True}),
         (3, "DMM_SceneSource", {"bundle": (2, 0), "shots": s["shots"], "use_cameras": True,
-                                "use_satellite": True, "seed": seed, "use_map": True, "santa_mode": "off"}),
+                                "use_satellite": True, "seed": seed, "use_map": True,
+                                "santa_mode": s.get("santa_mode", "off"),
+                                "ai_pictures": False}),
         (4, "DMM_Script", {"bundle": (3, 1), "style": "calm documentary",
                            "llm_rewrite": s["llm_rewrite"], "seed": seed, "shots": (3, 0)}),
         (5, "DMM_Render", {"shots": (3, 0), "tier": tier, "seed": seed, "video_model": video_model}),
         (6, "DMM_Voice", {"script": (4, 0), "voice": "af_heart", "speed": 1.0}),
-        (7, "DMM_Assemble", {"clips": (5, 0), "voice": (6, 0), "filename": "dmm_report_" + tier,
+        (7, "DMM_Assemble", {"clips": (5, 0), "voice": (6, 0), "filename": s.get("filename", "dmm_report_" + tier),
                              "hud_style": "minimal", "music": "data ambient", "opener": "globe", "flyover_fill": True,
                              "bundle": (3, 1)}),
     ]
@@ -78,9 +105,9 @@ def _is_widget(spec) -> bool:
     return isinstance(kind, list) or kind in ("INT", "FLOAT", "STRING", "BOOLEAN")
 
 
-def api_prompt(tier: str, place: str = "Los Angeles, US", seed: int = 0, video_model: str = FAST) -> dict:
+def api_prompt(kind: str, place: str = "", seed: int = 0, video_model: str = FAST) -> dict:
     out = {}
-    for node_id, cls_name, values in graph(tier, place, seed, video_model):
+    for node_id, cls_name, values in graph(kind, place, seed, video_model):
         inputs = {}
         for name, value in values.items():
             inputs[name] = [str(value[0]), value[1]] if _is_link(value) else value
@@ -88,13 +115,13 @@ def api_prompt(tier: str, place: str = "Los Angeles, US", seed: int = 0, video_m
     return out
 
 
-def editor_workflow(tier: str) -> dict:
+def editor_workflow(kind: str) -> dict:
     pack = load_pack()
     mappings = pack.NODE_CLASS_MAPPINGS
     names = getattr(pack, "NODE_DISPLAY_NAME_MAPPINGS", {})
     nodes, links = [], []
     outputs = {}  # (node_id, slot) -> list of link ids
-    nodes_spec = graph(tier)
+    nodes_spec = graph(kind)
     for node_id, cls_name, values in nodes_spec:
         cls = mappings[cls_name]
         for name, value in values.items():
@@ -104,8 +131,7 @@ def editor_workflow(tier: str) -> dict:
                 link_id = len(links) + 1
                 links.append([link_id, src_id, src_slot, node_id, None, src_cls.RETURN_TYPES[src_slot]])
                 outputs.setdefault((src_id, src_slot), []).append(link_id)
-    col_x = {1: 0, 2: 340, 3: 680, 4: 1040, 5: 1040, 6: 1400, 7: 1760}
-    row_y = {1: 0, 2: 0, 3: 0, 4: 0, 5: 360, 6: 0, 7: 0}
+    looks, rows = LOOKS.get(kind, (PLAIN, []))
     for order, (node_id, cls_name, values) in enumerate(nodes_spec):
         cls = mappings[cls_name]
         inputs, widgets = [], []
@@ -131,27 +157,33 @@ def editor_workflow(tier: str) -> dict:
         for slot, (rtype, rname) in enumerate(zip(cls.RETURN_TYPES, getattr(cls, "RETURN_NAMES", cls.RETURN_TYPES))):
             outs.append({"name": rname, "type": rtype, "links": outputs.get((node_id, slot), []),
                          "slot_index": slot})
+        look = looks[node_id]
+        x, y, width, height = look["at"]
         nodes.append({
-            "id": node_id, "type": cls_name, "pos": [col_x[node_id], row_y[node_id]],
-            "size": [320, 160], "flags": {}, "order": order, "mode": 0,
+            "id": node_id, "type": cls_name, "pos": [x, y],
+            "size": [width, height], "flags": {}, "order": order, "mode": 0,
             "inputs": inputs, "outputs": outs,
             "properties": {"Node name for S&R": cls_name},
             "title": names.get(cls_name, cls_name),
             "widgets_values": widgets,
         })
+        if "colors" in look:
+            nodes[-1]["color"], nodes[-1]["bgcolor"] = look["colors"]
     return {
         "last_node_id": max(n["id"] for n in nodes), "last_link_id": len(links),
-        "nodes": nodes, "links": links, "groups": [], "config": {},
-        "extra": {"dmm_tier": tier}, "version": 0.4,
+        "nodes": nodes, "links": links, "config": {},
+        "groups": [{"id": n, "title": title, "bounding": list(box), "color": color, "font_size": 24, "flags": {}}
+                   for n, (title, box, color) in enumerate(rows, 1)],
+        "extra": {"dmm_tier": TIER_SETTINGS[kind].get("tier", kind)}, "version": 0.4,
     }
 
 
-def render_file(tier: str) -> str:
-    return json.dumps(editor_workflow(tier), indent=1, ensure_ascii=False) + "\n"
+def render_file(kind: str) -> str:
+    return json.dumps(editor_workflow(kind), indent=1, ensure_ascii=False) + "\n"
 
 
-def target(tier: str) -> Path:
-    return OUT_DIR / ("DMM_report_%s.json" % tier)
+def target(kind: str) -> Path:
+    return OUT_DIR / ("DMM_santa_report.json" if kind == SANTA else "DMM_report_%s.json" % kind)
 
 
 def main(argv=None) -> int:
@@ -159,9 +191,9 @@ def main(argv=None) -> int:
     ap.add_argument("--check", action="store_true", help="fail if a file is out of date")
     args = ap.parse_args(argv)
     stale = []
-    for tier in TIERS:
-        text = render_file(tier)
-        path = target(tier)
+    for kind in TIER_SETTINGS:
+        text = render_file(kind)
+        path = target(kind)
         if args.check:
             if not path.is_file() or path.read_text(encoding="utf-8") != text:
                 stale.append(path.name)

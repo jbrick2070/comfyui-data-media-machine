@@ -4,6 +4,8 @@ A round block of real heights, 80 km across. The cut comes in from the near edge
 to the place and turns below it, so the face shows every hill and every drop.
 Heights come from the open elevation tiles, which include the sea floor; the map
 says what is sea, because Death Valley and the Dead Sea are below sea level too.
+The tiles have the bed of some great lakes as well; the map says where those are,
+and they are filled up to their shore.
 Only heights are known, so the rock is plain: no layers are invented.
 """
 from __future__ import annotations
@@ -15,6 +17,7 @@ from dataclasses import dataclass
 
 from . import maptiles, paths
 from .contracts import SLICE_LABEL, Clip
+from .geo import FEET, IN_FEET, MILE_KM
 from .maptiles import MapUnavailable
 
 log = logging.getLogger("DMM.ground")
@@ -38,7 +41,7 @@ CAMERA_KM = 170.0
 ROWS = 320
 TURN = math.radians(65.0)    # how far the cut turns
 STRETCHES = (1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20)
-STEPS_M = (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000)
+STEPS = (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000)          # metres or feet between the lines
 
 ROCK_TOP, ROCK_DEEP = (124, 98, 82), (40, 33, 42)
 WATER_TOP, WATER_DEEP = (58, 146, 182), (12, 38, 84)
@@ -50,9 +53,12 @@ LAND_TINTS = ((-500, (70, 92, 88)), (0, (84, 116, 104)), (300, (122, 140, 108)),
 @dataclass
 class Block:
     """Heights on a square of ``CELLS`` x ``CELLS`` points around the place, from the
-    south-west corner: metres above sea level, down to the bed where ``sea`` is true."""
+    south-west corner: metres above sea level, down to the bed where ``sea`` is true, and
+    the surface of the water where ``lake`` is. ``dry`` is land with no river on it either."""
     ground: object
     sea: object
+    lake: object
+    dry: object
 
 
 def load(lat: float, lon: float) -> Block:
@@ -88,10 +94,10 @@ def load(lat: float, lon: float) -> Block:
     if not np.isfinite(ground).all():
         raise MapUnavailable("the height data does not reach around this place")
 
-    mask = Image.new("L", (CELLS, CELLS), 0)
-    draw, k = ImageDraw.Draw(mask), (CELLS - 1) / 2 / REACH_KM * EARTH_KM
+    mask, rivers, lakes = Image.new("L", (CELLS, CELLS), 0), Image.new("L", (CELLS, CELLS), 0), []
+    k = (CELLS - 1) / 2 / REACH_KM * EARTH_KM
     for kind, props, parts in water:
-        if kind != 3 or props.get("class") != "ocean":
+        if kind != 3:
             continue
         for part in parts:
             if len(part) < 4:
@@ -99,9 +105,15 @@ def load(lat: float, lon: float) -> Block:
             v = _unit(part[:, 1], part[:, 0])
             q = np.column_stack([v @ east, v @ north]) / (v @ up)[:, None] * k + (CELLS - 1) / 2
             hole = float((q[:-1, 0] * q[1:, 1] - q[1:, 0] * q[:-1, 1]).sum()) > 0       # islands wind the other way
-            draw.polygon(q.ravel().tolist(), fill=0 if hole else 255)
+            if props.get("class") != "lake":
+                ImageDraw.Draw(mask if props.get("class") == "ocean" else rivers).polygon(q.ravel().tolist(), fill=0 if hole else 255)
+            elif not hole:
+                lakes.append([q])
+            elif lakes:
+                lakes[-1].append(q)
     sea = np.asarray(mask) > 0
-    ground = np.where(_highest_near(sea, 6), ground, _without_masts(ground))
+    ground, lake = _fill_lakes(ground, lakes, sea)
+    ground = np.where(sea, ground, _without_masts(ground, sea))
     # The coast on the map and in the heights differ a little, so land at the shore may not
     # drop below the sea, nor any land below what a hundredth of it reaches.
     if not sea.all():
@@ -110,7 +122,49 @@ def load(lat: float, lon: float) -> Block:
     # A single point off Rio is 1,086 m deep in a sea of 95 m.
     if sea.any():
         ground = np.where(sea, np.maximum(ground, np.percentile(ground[sea], 0.1)), ground)
-    return Block(np.where(sea, np.minimum(ground, 0), ground).astype(np.float32), sea)
+    dry = ~sea & ~_highest_near(lake | (np.asarray(rivers) > 0), 1)
+    return Block(np.where(sea, np.minimum(ground, 0), ground).astype(np.float32), sea, lake, dry)
+
+
+def _fill_lakes(ground, lakes: list, sea) -> tuple:
+    """The heights with every lake filled up to its shore, and where the lakes are. Of Lake
+    Superior, Baikal and a few others the tiles have the bed, up to 100 m too low for land.
+    ``lakes`` holds outlines in cells, each with its islands after it; a lake that crosses
+    a tile comes in pieces."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    pieces, everywhere = [], np.zeros_like(sea)
+    for rings in lakes:
+        x0, y0 = np.clip(np.floor(rings[0].min(axis=0)).astype(int) - 3, 0, CELLS)
+        x1, y1 = np.clip(np.ceil(rings[0].max(axis=0)).astype(int) + 4, 0, CELLS)
+        if x1 - x0 < 2 or y1 - y0 < 2:
+            continue
+        mask = Image.new("L", (int(x1 - x0), int(y1 - y0)), 0)
+        for n, ring in enumerate(rings):
+            ImageDraw.Draw(mask).polygon((ring - (x0, y0)).ravel().tolist(), fill=0 if n else 255)
+        window, wet = (slice(y0, y1), slice(x0, x1)), np.asarray(mask) > 0
+        wet = wet & ~sea[window]
+        everywhere[window] |= wet
+        if wet.any():
+            pieces.append((int(wet.sum()), window, wet))
+    pieces.sort(key=lambda piece: -piece[0])
+
+    # The water stands as high as the lower part of its own edge: the steep shores beside it,
+    # which the outline cuts a little, are higher.
+    level = np.full(ground.shape, np.nan, dtype=np.float32)
+    for size, window, wet in pieces:
+        edge = wet & _highest_near(~everywhere[window], 1)
+        known = level[window][_highest_near(wet, 1) & np.isfinite(level[window])]        # a piece of the same lake touches it
+        if known.size:
+            level[window][wet] = np.median(known)
+        elif edge.sum() >= min(8, size):
+            level[window][wet] = np.percentile(ground[window][edge], 25)
+    near = level.copy()                                       # the shore cells the outline misses by a little
+    for shift in (1, 1, 1):
+        for axis, step in ((0, shift), (0, -shift), (1, shift), (1, -shift)):
+            near = np.where(np.isfinite(near), near, np.roll(near, step, axis=axis))
+    return np.where(np.isfinite(near) & ~sea, np.fmax(ground, near), ground).astype(np.float32), everywhere
 
 
 def _mend(fine, coarse) -> None:
@@ -127,17 +181,22 @@ def _mend(fine, coarse) -> None:
         fine.grid = np.where(_highest_near(bad, 6), check, fine.grid)
 
 
-def _without_masts(ground):
+def _without_masts(ground, sea):
     """Take lone points off flat land: near Astrakhan, 29 m below the sea, one stood at
-    117 m. Flat means that two rings around the point agree, which no hill's do."""
+    117 m, and near New Orleans one at 96 m. Flat means that two rings around the point
+    agree, which no hill's do. A point with much sea around it may be a real rock, as tall
+    as Ball's Pyramid, so it only goes where nearly all the land is flat."""
     import numpy as np
 
-    wide = np.pad(ground, 10, mode="edge")
-    around = np.stack([wide[10 + j:10 + j + CELLS, 10 + i:10 + i + CELLS]
-                       for far in (5, 10) for j in (-far, 0, far) for i in (-far, 0, far) if i or j])
-    around.sort(axis=0)
+    def rings(values):
+        wide = np.pad(values, 10, mode="edge")
+        return np.stack([wide[10 + j:10 + j + CELLS, 10 + i:10 + i + CELLS]
+                         for far in (5, 10) for j in (-far, 0, far) for i in (-far, 0, far) if i or j])
+    around = np.sort(rings(np.where(sea, 0, ground)), axis=0)          # a low island is no mast on the sea floor
     low, middle, high = around[1], around[8], around[14]         # one of the sixteen may be bad as well
     lone = (ground > high + MAST_M) & (high - low < MAST_M)
+    if not sea.all() and np.percentile(ground[~sea], 99) > MAST_M:
+        lone &= rings(sea).sum(axis=0) <= 4
     return np.where(_highest_near(lone, 3), middle, ground) if lone.any() else ground
 
 
@@ -160,10 +219,13 @@ def _disc():
 
 def facts(block: Block) -> dict:
     """What the slice shows, in metres; None where there is no land or no sea."""
-    land, wet = block.ground[_disc() & ~block.sea], block.ground[_disc() & block.sea]
+    import numpy as np
+
+    dry = block.dry if (_disc() & block.dry).any() else ~block.sea          # the bed of a river is not land
+    land, wet = block.ground[_disc() & dry], block.ground[_disc() & block.sea]
     return {"radius_km": round(REACH_KM), "here_m": round(float(block.ground[CELLS // 2, CELLS // 2])),
             "highest_m": round(float(land.max())) if land.size else None,
-            "lowest_m": round(float(land.min())) if land.size else None,
+            "lowest_m": round(float(np.percentile(land, 0.1))) if land.size else None,       # not a single bad cell
             "deepest_m": round(float(-wet.min())) if wet.size else None}
 
 
@@ -226,7 +288,9 @@ class Slice:
         self.colours = self._colours()
         spread = self.high - self.floor
         apart = 0.032 * H / (self.stretch * self._scale(1.0) / 1000)          # room for a line of text
-        self.step = next((s for s in STEPS_M if spread / s <= 6 and s >= apart), STEPS_M[-1])
+        self.unit, self.sign = (1 / FEET, "ft") if loc.get("country") in IN_FEET else (1.0, "m")
+        steps = [s * self.unit for s in STEPS]
+        self.step = next((s for s in steps if spread / s <= 6 and s >= apart), steps[-1])
 
     def _scale(self, u: float) -> float:
         """Pixels for a kilometre at the place; the camera comes a little closer."""
@@ -271,6 +335,8 @@ class Slice:
         depth = np.sqrt(np.clip(-ground / max(1.0, -self.low), 0, 1))
         land = _tint(ground, LAND_TINTS) * np.clip(0.45 + 0.85 * light, 0.25, 1.35)[..., None]
         sea = _tint(depth, ((0, WATER_TOP), (1, WATER_DEEP))) * np.clip(0.8 + 0.32 * light, 0.6, 1.2)[..., None]
+        lake = np.array(WATER_TOP, float) * np.clip(0.8 + 0.32 * light, 0.6, 1.2)[..., None]
+        land = np.where(self.block.lake[..., None], lake, land)
         return np.clip(np.where(self.block.sea[..., None], sea, land), 0, 255).astype(np.float32)
 
     def _place(self, u: float) -> tuple[float, float]:
@@ -349,13 +415,14 @@ class Slice:
         def scale(d):
             level = math.ceil(self.floor / self.step) * self.step
             while level <= self.high:
-                write(d, left - W * 0.008, self._y(cut, level, u), "sea level" if level == 0 else f"{level:,} m", "rm")
+                write(d, left - W * 0.008, self._y(cut, level, u), "sea level" if abs(level) < 0.1 else f"{round(level / self.unit):,} {self.sign}", "rm")
                 level += self.step
             y = self._y(cut, self.floor, u) + H * 0.012
             for x, side in ((left, -math.pi / 2), (right, math.pi / 2)):
                 write(d, x, y, COMPASS[round((bearing + side) / (math.pi / 4)) % 8], "ma")
             times = "heights to scale" if self.stretch == 1 else f"heights drawn {self.stretch} times taller"
-            write(d, W / 2, y, f"{2 * REACH_KM:.0f} km across, {times}", "ma")
+            wide = f"{2 * REACH_KM:.0f} km" if self.sign == "m" else f"{2 * REACH_KM / MILE_KM:.0f} miles"
+            write(d, W / 2, y, f"{wide} across, {times}", "ma")
 
         def extremes(d):
             s, c = math.sin(bearing), math.cos(bearing)
@@ -368,7 +435,7 @@ class Slice:
                     continue
                 x, y = self._x(across, behind, u), self._y(behind, metres, u)
                 below = spot is self.pit
-                text = f"about {about(abs(metres)):,} m" + (" deep" if below else "")
+                text = f"about {about(abs(metres) / self.unit):,} {self.sign}" + (" deep" if below else " below sea level" if metres < 0 else "")
                 side = "l" if x < left + W * 0.05 else "r" if x > right - W * 0.05 or px - W * 0.1 < x < px else "m"
                 at, anchor = (x, y + (H * 0.012 if below else -H * 0.012)), side + ("a" if below else "d")
                 box = d.textbbox(at, text, font=small, anchor=anchor)

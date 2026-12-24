@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 
 from . import paths
@@ -20,6 +21,8 @@ log = logging.getLogger("DMM.drawing")
 MAX_HELPERS = 8
 #: Under this many pictures, starting helpers takes longer than drawing.
 FEW = 12
+#: A helper that sends no picture for this long is stopped. Its first one takes the longest: a few seconds.
+PATIENCE_S = 300.0
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 
@@ -48,23 +51,33 @@ def _from_helpers(job: dict, helpers: int):
     from ._shared import proc
 
     order = json.dumps({"job": job, "state": str(paths.state_dir())}).encode("utf-8")
-    # Started as a module of this folder's own "dmm", whatever name ComfyUI gave the pack.
+    # This folder's own "dmm", whatever name ComfyUI gave the pack. It is put on the path by hand:
+    # the Python of the portable ComfyUI never looks for modules in the folder it is started in.
     root = str(Path(__file__).resolve().parents[1])
+    start = "import sys; sys.path.insert(0, sys.argv.pop(1)); from dmm.draw_worker import main; sys.exit(main())"
     size = job["size"][0] * job["size"][1] * 3
     children = []
     with tempfile.TemporaryFile() as errors:
         try:
             for k in range(helpers):
-                child = proc.popen([sys.executable, "-m", "dmm.draw_worker", str(k), str(helpers)], cwd=root,
+                child = proc.popen([sys.executable, "-c", start, root, str(k), str(helpers)], cwd=root,
                                    stdin=proc.PIPE, stdout=proc.PIPE, stderr=errors, creationflags=NO_WINDOW)
                 children.append(child)
                 child.stdin.write(order)
                 child.stdin.close()
             for i in range(job["count"]):
-                yield _read(children[i % helpers].stdout, size)
+                child = children[i % helpers]
+                watch = threading.Timer(PATIENCE_S, child.kill)
+                watch.daemon = True
+                watch.start()
+                try:
+                    data = _read(child.stdout, size)
+                finally:
+                    watch.cancel()
+                yield data
         except (HelperStopped, OSError) as exc:
             errors.seek(0)
-            raise HelperStopped("%s: %s" % (exc, errors.read()[-400:].decode("utf-8", "replace"))) from exc
+            raise HelperStopped("%s: %s" % (exc, paths.redact(errors.read().decode("utf-8", "replace"))[-400:])) from exc
         finally:
             for child in children:
                 child.stdout.close()

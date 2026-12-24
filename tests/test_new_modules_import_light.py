@@ -9,8 +9,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 
 MODULES = [
-    "dmm.hf_cache",
-    "dmm.voice", "dmm.voice.kokoro", "dmm.voice.backend", "dmm.voice.wav",
+    "dmm.hf_cache", "dmm.imagine",
+    "dmm.voice", "dmm.voice.kokoro", "dmm.voice.backend", "dmm.voice.wav", "dmm.voice.names", "dmm.captions",
     "dmm.llm", "dmm.llm.number_check", "dmm.llm.structured", "dmm.llm.loader", "dmm.llm.rewrite",
     "dmm.assemble", "dmm.assemble.mux",
     "dmm.nodes.voice", "dmm.nodes.assemble",

@@ -11,6 +11,7 @@ map's default height with dashed edges.
 from __future__ import annotations
 
 import math
+import re
 import random
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -23,8 +24,14 @@ LAYERS = ("building", "transportation", "water", "landcover", "landuse", "park",
 #: bus stops are left out on purpose.
 LANDMARKS = ("castle", "museum", "monument", "stadium", "theatre", "town_hall", "railway", "harbor", "library",
              "college", "zoo", "aquarium", "place_of_worship", "park", "attraction")
-#: Kinds inside those classes that are not sights: book shops, offices, look-outs.
-NOT_SIGHTS = ("books", "public_building", "community_centre", "viewpoint", "subway_entrance", "tram_stop", "halt")
+#: Kinds inside those classes that are not sights: book shops, offices, look-outs, stops, all that lies underground.
+NOT_SIGHTS = ("books", "public_building", "community_centre", "viewpoint", "subway", "subway_entrance", "tram_stop", "halt")
+#: A station is often named like its town or street; these words tell that it is one.
+_STATION = re.compile(r"station|depot|terminal|bahnhof|gare\b|nádraží|banegård|stazione|estaci|estação|train", re.I)
+#: A sight that the map names in this many languages is one that people know.
+FAMOUS_FROM = 5
+#: So many named sights are kept, the best first.
+SIGHTS = 24
 LEG_S = 9.0
 VIEW_RADIUS_M = 1500.0
 MAX_BUILDINGS = 5000
@@ -35,6 +42,8 @@ GROUND = {"grass": (92, 128, 78), "wood": (58, 98, 62), "forest": (58, 98, 62), 
           "park": (88, 132, 80), "cemetery": (92, 122, 84), "residential": (124, 118, 108)}
 BASE_GROUND = (116, 112, 104)
 WATER = (58, 104, 140)
+#: At night everything is drawn darker and bluer; these come out as pale snow in the moonlight.
+SNOW, SNOW_AT_NIGHT = (236, 240, 246), (400, 370, 300)
 HAZE_M, HAZE_MAX = 11000.0, 0.55
 WALLS = ((196, 184, 166), (176, 164, 150), (206, 198, 186), (168, 152, 136), (186, 176, 168))
 
@@ -79,9 +88,23 @@ class Place:
         return [maptiles.MAP_CREDIT] + ([maptiles.DEM_CREDIT] if self.elevation is not None else [])
 
 
-def _area(ring) -> float:
-    x, y = ring[:, 0], ring[:, 1]
-    return float((x[:-1] * y[1:] - x[1:] * y[:-1]).sum() / 2)
+def _rings(parts: list) -> tuple[list, object, object]:
+    """(rings, twice their areas, their middles) of closed rings in metres, all in one go. North
+    is up here and down in the tiles, so the outside of a shape has a negative area, a hole a positive one."""
+    import numpy as np
+
+    points = np.concatenate(parts)
+    sizes = np.array([len(p) for p in parts])
+    ends = np.cumsum(sizes)
+    starts = ends - sizes
+    x, y = points[:, 0], points[:, 1]
+    cross = np.zeros(len(points))
+    cross[:-1] = x[:-1] * y[1:] - x[1:] * y[:-1]
+    cross[ends - 1] = 0                                      # from one ring to the next is no side
+    open_points = points.copy()
+    open_points[ends - 1] = 0                                # the last point repeats the first
+    middles = np.add.reduceat(open_points, starts) / (sizes - 1)[:, None]
+    return np.split(points, ends[:-1]), np.add.reduceat(cross, starts), middles
 
 
 def _hex(value) -> tuple | None:
@@ -105,6 +128,8 @@ def _landmarks(features, metres) -> list[tuple[str, float, float]]:
     for kind, props, parts in features:
         name = " ".join(str(props.get("name:latin") or props.get("name") or "").split())
         cls = str(props.get("class"))
+        if name and props.get("subclass") == "station" and not _STATION.search(name):
+            name += " station"
         if kind != 1 or cls not in LANDMARKS or not 3 <= len(name) <= 38 or not _printable(name):
             continue
         if props.get("subclass") in NOT_SIGHTS:
@@ -112,13 +137,16 @@ def _landmarks(features, metres) -> list[tuple[str, float, float]]:
         x, y = metres(parts[0])[0]
         dist = math.hypot(x, y)
         if dist < 1100:
-            # one class step is worth 60 m, so a near library beats a far museum
-            rows.append((LANDMARKS.index(cls) * 60 + dist, name, float(x), float(y)))
+            # one class step is worth 60 m, so a near library beats a far museum; a famous sight beats
+            # both, and each language that has a name for it is worth 30 m
+            languages = sum(key.startswith("name:") and key not in ("name:latin", "name:nonlatin") for key in props)
+            worth = -30 * min(languages, 40) if languages >= FAMOUS_FROM else LANDMARKS.index(cls) * 60
+            rows.append((worth + dist, name, float(x), float(y)))
     out: list[tuple[str, float, float]] = []
     for _score, name, x, y in sorted(rows):
         if all(name != n and math.hypot(x - u, y - v) > 130 for n, u, v in out):
             out.append((name, x, y))
-        if len(out) == 12:
+        if len(out) == SIGHTS:
             break
     return out
 
@@ -134,32 +162,29 @@ def load(lat: float, lon: float) -> Place:
     def metres(part):
         return np.column_stack([((part[:, 0] - lon + 540) % 360 - 180) * kx, (part[:, 1] - lat) * ky])
 
+    def outsides(rows):
+        """(properties, ring, middle) of every closed shape among polygon features, holes left out."""
+        found = [(props, metres(p)) for kind, props, parts in rows if kind == 3 for p in parts if len(p) > 3]
+        if not found:
+            return []
+        rings, areas, middles = _rings([ring for _props, ring in found])
+        return [(props, ring, middle) for (props, _), ring, area, middle in zip(found, rings, areas, middles.tolist()) if area < 0]
+
     place = Place(lat, lon)
-    for kind, props, parts in feats["building"]:
-        if kind != 3:
-            continue
-        h = float(props.get("render_height") or DEFAULT_HEIGHT_M)
-        base = float(props.get("render_min_height") or 0)
-        for part in parts:
-            ring = metres(part)
-            if len(ring) < 4 or _area(ring) > 0:   # y was flipped, so holes come out positive
-                continue
-            c = ring[:-1].mean(axis=0)
-            if math.hypot(*c) > VIEW_RADIUS_M:
-                continue
-            place.buildings.append(Building(ring[:-1], h, base, _hex(props.get("colour")),
-                                            h != DEFAULT_HEIGHT_M, (float(c[0]), float(c[1]))))
+    for props, ring, middle in outsides(feats["building"]):
+        if math.hypot(*middle) <= VIEW_RADIUS_M:
+            h = float(props.get("render_height") or DEFAULT_HEIGHT_M)
+            place.buildings.append(Building(ring[:-1], h, float(props.get("render_min_height") or 0), _hex(props.get("colour")),
+                                            h != DEFAULT_HEIGHT_M, tuple(middle)))
     # Tall first, then near: the skyline survives the cap in a dense city.
     place.buildings.sort(key=lambda b: (b.height < 25, math.hypot(*b.centre)))
     del place.buildings[MAX_BUILDINGS:]
     for name in ("landcover", "landuse", "park"):
-        for kind, props, parts in feats[name]:
+        for props, ring, _middle in outsides(feats[name]):
             colour = GROUND.get("park" if name == "park" else str(props.get("class")))
-            if kind == 3 and colour:
-                place.areas += [(colour, metres(p)) for p in parts if len(p) > 3 and _area(metres(p)) < 0]
-    for kind, props, parts in feats["water"]:
-        if kind == 3 and props.get("brunnel") != "tunnel":
-            place.water += [metres(p) for p in parts if len(p) > 3 and _area(metres(p)) < 0]
+            if colour:
+                place.areas.append((colour, ring))
+    place.water = [ring for props, ring, _middle in outsides(feats["water"]) if props.get("brunnel") != "tunnel"]
     for kind, props, parts in feats["transportation"]:
         width = ROAD_WIDTH_M.get(str(props.get("class")))
         if kind == 2 and width and props.get("brunnel") != "tunnel":
@@ -366,7 +391,7 @@ def _slopes(d, b: Building, colour, eye, cam, project, shade, sun_dir, edge, lin
                 d.line([*p, p[0]], fill=edge, width=line)
 
 
-def _close_building(d, b: Building, low, high, eye, cam, project, shade, night, white, line, sun_dir) -> None:
+def _close_building(d, b: Building, low, high, eye, cam, project, shade, night, white, snow, line, sun_dir) -> None:
     """A building beside the camera: every wall and window is cut where it passes the eye.
     ``low`` and ``high`` are its corners as the camera sees them."""
     import numpy as np
@@ -413,7 +438,7 @@ def _close_building(d, b: Building, low, high, eye, cam, project, shade, night, 
                     d.line([*p, p[0]], fill=frame, width=line)
                     across = [((p[a][0] + p[c][0]) / 2, (p[a][1] + p[c][1]) / 2) for a, c in ((0, 1), (3, 2))]
                     d.line(across, fill=frame, width=line)
-    roof = (236, 240, 246) if white else b.roof_colour or _mix(wall, (255, 255, 255), 0.18)
+    roof = _mix(b.roof_colour or _mix(wall, (255, 255, 255), 0.18), snow, white)
     edge, close = shade(wall, 0.42, float(gap.min())), float(gap.min())
     if b.roof:
         _slopes(d, b, roof, eye, cam, project, shade, sun_dir, edge, line)
@@ -529,7 +554,7 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
         img = synthetic_still._clouds(img, weather, key, int(min(horizon, H)), rng, drift)
         d = ImageDraw.Draw(img)
 
-    white = "snow" in cond
+    white, snow = synthetic_still.snow_cover(weather), SNOW_AT_NIGHT if night else SNOW
 
     def shade(colour, amount, dist):
         c = tuple(x * amount * light for x in colour)
@@ -554,9 +579,9 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
             s = screen(c)
             pts = [(float(x), float(min(y, horizon + 2 * line))) for x, y in s]
             d.polygon([*pts, (pts[-1][0], horizon + 6 * line), (pts[0][0], horizon + 6 * line)],
-                      fill=_mix(tuple(int(v * light) for v in ((190, 198, 206) if white else (92, 106, 104))), hor, haze))
+                      fill=_mix(tuple(int(v * light) for v in _mix((92, 106, 104), (190, 198, 206), white)), hor, haze))
     # ground
-    base = (222, 226, 232) if white else BASE_GROUND
+    base = _mix(BASE_GROUND, tuple(0.94 * c for c in snow), white)
     first = max(0, int(horizon))
     if first < H:
         # Coarse grid of ground points: land or sea by elevation beyond the
@@ -585,12 +610,12 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
     for (colour, _ring), c in zip(place.areas, batch([q[:-1] for _, q in place.areas], 0.0)):
         p = ground_poly(c)
         if p:
-            d.polygon(p, fill=shade(_mix(colour, (232, 236, 240), 0.7 if white else 0.0), 0.95, float(np.median(c[:, 2]))))
+            d.polygon(p, fill=shade(_mix(colour, snow, 0.7 * white), 0.95, float(np.median(c[:, 2]))))
     for c in batch([q[:-1] for q in place.water], 0.0):
         p = ground_poly(c)
         if p:
             d.polygon(p, fill=_mix(shade(WATER, 1.0, float(np.median(c[:, 2]))), top, 0.25))
-    road = shade((92, 92, 96) if not white else (176, 180, 188), 1.0, 500)
+    road = shade(_mix((92, 92, 96), (176, 180, 188), white), 1.0, 500)
     lane_glow = (214, 170, 96)
     if place.roads:
         a = np.concatenate([q[:-1] for _, q in place.roads])
@@ -685,7 +710,7 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
         if first_seen < 25 and figure is None:   # behind the eye or in its face
             continue
         if first_seen < 60 and figure is not None:
-            _close_building(d, b, c_lows[n_b], c_highs[n_b], eye, cam, ground_poly, shade, night, white, line,
+            _close_building(d, b, c_lows[n_b], c_highs[n_b], eye, cam, ground_poly, shade, night, white, snow, line,
                             sun_dir if alt > 0 and cloud < 85 else None)
             continue
         if sh[:, 0].max() < 0 or sh[:, 0].min() > W or sl[:, 1].max() < 0 or sh[:, 1].min() > H:
@@ -729,7 +754,7 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
                         d.line([tuple(p), tuple(q)], fill=edge, width=line)
                     else:
                         _dashed(d, tuple(p), tuple(q), edge, line, 5 * line)
-        roof = (236, 240, 246) if white else b.roof_colour or _mix(wall, (255, 255, 255), 0.18)
+        roof = _mix(b.roof_colour or _mix(wall, (255, 255, 255), 0.18), snow, white)
         if b.roof:
             _slopes(d, b, roof, eye, cam, ground_poly, shade, sun_dir if alt > 0 and cloud < 85 else None, edge, line)
             continue

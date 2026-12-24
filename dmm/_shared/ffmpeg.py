@@ -1,7 +1,8 @@
 # Copied from ComfyUI-OldTimeRadio nodes/_otr_shared/ffmpeg.py
 # at OTR commit b6d272690984006dfaf44fa4ed09083434b81ee1 (2026-12-19).
-# Changes for DMM: this header only. OTR_* environment names are kept on purpose,
-# so one GPU lease and one ffmpeg setting serve both packs on the same machine.
+# Changes for DMM: this header, and an installed ffmpeg without libx264 gives way to the
+# bundled one (_writes_h264). OTR_* environment names are kept on purpose, so one GPU lease
+# and one ffmpeg setting serve both packs on the same machine.
 """``ffmpeg`` -- the ONE answer to "which ffmpeg does this box run".
 
 WHY THIS FILE EXISTS (2026-09-04, RunPod-found fixes, kibitz r1-r3). Twelve
@@ -110,12 +111,11 @@ def resolve_ffmpeg(preferred=None) -> Optional[str]:
     chosen = _usable(os.path.expanduser((otr_env.get(FFMPEG_ENV) or "").strip()))
     if chosen:
         return chosen
-    chosen = _usable("ffmpeg")  # PATH, through the one function that reads it
-    if chosen:
-        return chosen
-    for raw in _WINDOWS_INSTALL_CANDIDATES + _MACOS_INSTALL_CANDIDATES:
-        candidate = os.path.expandvars(raw)
-        if os.path.isfile(candidate):
+    installed = [_usable("ffmpeg")]  # PATH, through the one function that reads it
+    installed += [os.path.expandvars(raw) for raw in _WINDOWS_INSTALL_CANDIDATES + _MACOS_INSTALL_CANDIDATES]
+    installed = [path for path in installed if path and (path == installed[0] or os.path.isfile(path))]
+    for candidate in installed:
+        if _writes_h264(candidate):
             return candidate
     # Guarded AT THE CALL SITE as well as inside the helper. The helper has its
     # own try/except, but this module's contract is that resolution NEVER
@@ -123,9 +123,29 @@ def resolve_ffmpeg(preferred=None) -> Optional[str]:
     # well-behaved is not a contract. Caught by
     # test_a_broken_imageio_ffmpeg_is_none_and_never_raises.
     try:
-        return _imageio_ffmpeg()
+        bundled = _imageio_ffmpeg()
     except Exception:  # noqa: BLE001 -- resolution must never raise
-        return None
+        bundled = None
+    return bundled or (installed[0] if installed else None)
+
+
+#: Answers of _writes_h264, one question per program and process.
+_H264_CACHE: dict = {}
+
+
+def _writes_h264(path: str) -> bool:
+    """False when this ffmpeg says that it has no libx264, as the one of Fedora
+    (ffmpeg-free) and conda's default channel, or when it does not run at all.
+    One that is only slow to answer counts as yes."""
+    if path not in _H264_CACHE:
+        try:
+            from . import proc
+
+            told = proc.run([path, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=30, check=False)
+            _H264_CACHE[path] = told.returncode == 0 and CAPTION_ENCODER in (told.stdout or "").split()
+        except Exception as exc:  # noqa: BLE001 -- resolution must never raise
+            _H264_CACHE[path] = not isinstance(exc, OSError)
+    return _H264_CACHE[path]
 
 
 def _imageio_ffmpeg() -> Optional[str]:

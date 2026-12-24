@@ -1,6 +1,6 @@
 """One helper of :mod:`dmm.drawing`: draws every n-th picture of a job.
 
-    python -m dmm.draw_worker <k> <n>    the job comes in on stdin, pixels go out on stdout
+Arguments: which helper this is and how many there are. The job comes in on stdin, pixels go out on stdout.
 """
 import json
 import sys

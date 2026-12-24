@@ -5,11 +5,13 @@ from __future__ import annotations
 import calendar
 import json
 import math
+import re
 import shutil
+from datetime import datetime, timezone
 
 import pytest
 
-from dmm import contracts, geo, santa
+from dmm import contracts, geo, santa, sun
 
 np = pytest.importorskip("numpy")
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
@@ -32,7 +34,7 @@ def _bundle(place: str, now: float = EVE, mode: str = contracts.SANTA_NOW, **wea
 
 def _everyone() -> list:
     rows = [(country, one) for country, found in santa.TRADITIONS.items() for one in found]
-    rows += [("US", santa._HAWAII), ("DE", santa._christ_child("Christkind"))]
+    rows += [(country, one) for (country, _parts), found in santa.REGIONS.items() for one in found]
     return rows + [(country, {**one, **one["old"]}) for country, one in rows if one.get("old")]
 
 
@@ -45,22 +47,24 @@ def test_everyone_who_comes_can_be_drawn_and_named():
         assert geo.country_name(country) and one["who"] and one["how"], country
         assert one["night"] in santa.WHEN, (country, one["night"])
         assert one["way"] in flight.SPEED and one["team"] in sleigh.TEAMS, (country, one["team"], one["way"])
-        assert one["team"] in santa.RECEIVER or one["team"] == "bell", f"nobody gets the scarf in {country}"
+        assert one["team"] in santa.RECEIVER or one["team"] == "bell", f"nobody gets the last present in {country}"
         key = json.dumps([one["team"], one["look"]], sort_keys=True)
         if key in seen:
             continue
         seen.add(key)
         look = json.loads(json.dumps(one["look"]))            # as a helper process gets it
-        for stride, scarf in ((0.3, False), (None, True)):
-            mesh = sleigh.build(one["team"], dict(look, scarf=scarf), stride)
+        bare = len(sleigh.build(one["team"], look, None).faces)
+        for stride, present in ((0.3, None), *((None, present) for present in santa.PRESENTS)):
+            mesh = sleigh.build(one["team"], dict(look, present=present, unpacked=bool(present)), stride)
+            assert not present or len(mesh.faces) > bare, (country, one["team"], present)
             assert len(mesh.faces) > 20 and np.isfinite(mesh.points).all(), (country, one["team"])
             assert mesh.points[:, 2].min() > -1.5 and np.ptp(mesh.points[:, 0]) < 30, (country, one["team"])
 
 
 @pytest.mark.parametrize("place, team, way", [
-    ("Rome, IT", "broom", "air"), ("Madrid", "three camels", "street"), ("Helsinki", "two reindeer", "street"),
+    ("Rome, IT", "nine reindeer", "air"), ("Damascus", "camel", "street"), ("Helsinki", "two reindeer", "street"),
     ("Moscow", "troika", "street"), ("Honolulu", "canoe", "air"), ("Munich", "bell", "air"),
-    ("Amsterdam", "white horse", None), ("Reykjavik", "on foot", "street"),
+    ("Warsaw", "horse sleigh", "street"), ("Reykjavik", "on foot", "street"),
 ])
 def test_each_country_gets_its_own(place, team, way):
     plan = _bundle(place)["santa"]
@@ -69,23 +73,55 @@ def test_each_country_gets_its_own(place, team, way):
 
 def test_where_no_custom_is_known_the_report_says_so():
     told = " ".join(santa.story(_bundle("Lima"), EVE, [], 0))
-    assert "We know of no local gift-bringer for Peru" in told and "on a visit" in told
+    assert "If Peru has a gift-bringer of its own, we have not met yet." in told and "on a visit" in told
 
 
 @pytest.mark.parametrize("now, said", [
-    (_at(2026, 12, 23, 20), "That is tomorrow"), (_at(2026, 12, 24, 20), "That is tonight"),
-    (_at(2026, 12, 25, 2), "That is tonight"), (_at(2026, 12, 26, 12), "364 nights away"),
+    (_at(2026, 12, 23, 20), "That is tomorrow"), (_at(2026, 12, 24, 20), "That is tonight"), (_at(2026, 12, 25, 2), "That is tonight"),
+    (_at(2026, 12, 25, 12), "That was last night, so tonight is an encore"), (_at(2026, 12, 26, 12), "That was 2 nights ago"),
+    (_at(2026, 12, 20, 12), "That is 4 nights away, so tonight is a rehearsal"), (_at(2027, 6, 20, 12), "187 nights away, so tonight is a very early"),
 ])
 def test_the_story_knows_the_date(now, said):
     from dmm import sun
 
-    bundle = _bundle("Dublin", now)
     assert sun._zone("Europe/Dublin")
-    told = " ".join(santa.story(bundle, now, [], 0))
-    if "364" in said:
-        assert bundle["santa"]["away"] == 363 and "363 nights away" in told
-    else:
-        assert said in told
+    assert said in " ".join(santa.story(_bundle("Dublin", now), now, [], 0))
+
+
+def test_christmas_eve_is_the_night_wherever_somebody_comes_on_it():
+    """On December 24 nobody hears of 12 or 346 nights while somebody is on the way there."""
+    late = {country for country, found in santa.TRADITIONS.items() if not any(one["night"] == santa.CHRISTMAS_EVE for one in found)}
+    assert late == {"UA", "RU", "GE", "AM", "GR", "CY", "TR"}
+    for ones in santa.REGIONS.values():
+        assert any(one["night"] == santa.CHRISTMAS_EVE for one in ones)
+
+
+@pytest.mark.parametrize("place, now, mode, who, after", [
+    ("Rome, IT", (2026, 12, 24, 20), contracts.SANTA_NOW, "Babbo Natale", "And on the night of January 5 comes La Befana."),
+    ("Rome, IT", (2026, 12, 26, 20), contracts.SANTA_NOW, "Babbo Natale", "comes La Befana."), ("Rome, IT", (2027, 1, 2, 20), contracts.SANTA_NOW, "La Befana", ""),
+    ("Rome, IT", (2026, 12, 24, 20), contracts.SANTA_OLD, "La Befana", ""), ("Madrid", (2026, 12, 24, 20), contracts.SANTA_NOW, "Papá Noel", "come the three kings."),
+    ("Amsterdam", (2026, 12, 4, 20), contracts.SANTA_NOW, "Sinterklaas", "And on Christmas Eve comes the Kerstman."),
+    ("Amsterdam", (2026, 12, 25, 20), contracts.SANTA_NOW, "the Kerstman", ""), ("Liege, BE", (2026, 12, 4, 20), contracts.SANTA_NOW, "Saint Nicolas", "Père Noël."),
+    ("Gent, BE", (2026, 12, 4, 20), contracts.SANTA_NOW, "Sinterklaas", "the Kerstman."), ("Geneva", (2026, 12, 24, 20), contracts.SANTA_NOW, "Père Noël", ""),
+    ("Geneva", (2026, 12, 24, 20), contracts.SANTA_OLD, "the Christ Child, Enfant Jésus", ""), ("Lugano, CH", (2026, 12, 24, 20), contracts.SANTA_NOW, "Babbo Natale", ""),
+    ("Zurich", (2026, 12, 6, 12), contracts.SANTA_NOW, "Samichlaus", "Christkind."), ("Budapest", (2026, 12, 24, 20), contracts.SANTA_NOW, "the Christ Child, Jézuska", ""),
+    ("Honolulu", (2026, 12, 24, 20), contracts.SANTA_NOW, "Santa, or Kanakaloka", ""), ("Damascus", (2026, 12, 24, 20), contracts.SANTA_NOW, "a camel", ""),
+])
+def test_who_comes_depends_on_the_night_the_region_and_the_mode(place, now, mode, who, after):
+    bundle = _bundle(place, _at(*now), mode)
+    told = " ".join(santa.story(bundle, _at(*now), [], 0))
+    assert bundle["santa"]["who"] == who and after in told and ("And on the night of" in told or "And on Christmas Eve" in told) == bool(after)
+
+
+@pytest.mark.parametrize("now, said, away", [
+    ((2026, 12, 23, 12), "Next comes Candle-Stealer. One comes tonight.", 0), ((2026, 12, 24, 20), "All thirteen are in town tonight", 0),
+    ((2026, 12, 25, 3), "All thirteen are in town tonight", 0), ((2026, 12, 25, 12), "Twelve of them are still in town", 0),
+    ((2027, 1, 4, 12), "Two of them are still in town", 0), ((2027, 1, 5, 12), "Only one of them is still in town, and he goes home tomorrow", 0),
+    ((2027, 1, 6, 12), "Next comes Sheep-Cote Clod. That is 339 nights away", 339), ((2026, 12, 9, 12), "Next comes Sheep-Cote Clod. That is 2 nights away", 2),
+])
+def test_the_yule_lads_come_and_go_one_a_day(now, said, away):
+    bundle = _bundle("Reykjavik", _at(*now))
+    assert said in " ".join(santa.story(bundle, _at(*now), [], 0)) and bundle["santa"]["away"] == away
 
 
 def test_the_flight_is_by_night_and_takes_the_forecast_for_it():
@@ -112,6 +148,73 @@ def test_midsummer_in_the_north_still_gets_a_flight():
 
 
 # ---------------- what the voice says ----------------
+def test_the_voice_counts_the_yule_lads_that_are_drawn():
+    bundle = _bundle("Reykjavik")
+    bundle["santa"].update(mapped=True, sights=[])
+    told = " ".join(santa.story(bundle, EVE, [], 0))
+    assert "Come along with four of them, down the real streets of Reykjav" in told and len(bundle["santa"]["look"]["file"]) == 4
+    for now, count in (((2027, 1, 5, 12), 1), ((2027, 1, 4, 12), 2), ((2027, 1, 1, 12), 4), ((2026, 12, 11, 20), 1), ((2026, 12, 13, 20), 3), ((2026, 7, 1, 12), 4)):
+        assert len(_bundle("Reykjavik", _at(*now))["santa"]["look"]["file"]) == count, now
+    assert len(santa._LADS["file"]) == 4                          # the one in the table stays as it is
+
+
+def test_a_midsummer_night_is_short():
+    """In Reykjavik the sun sets a few minutes after midnight in June, and rises the same morning."""
+    now = _at(2026, 6, 21, 12)
+    bundle = _bundle("Reykjavik", now)
+    told = santa._night_line(bundle["location"], datetime.fromtimestamp(now, sun._zone("Atlantic/Reykjavik")))
+    assert "about 3 hours" in told
+    assert "about 20 hours" in santa._night_line(bundle["location"], datetime.fromtimestamp(EVE, sun._zone("Atlantic/Reykjavik")))
+
+
+def test_the_present_is_for_the_animal_that_walks_along():
+    bundle = _bundle("Zurich, CH", _at(2026, 12, 6, 19))
+    bundle["santa"].update(mapped=True, sights=[])
+    assert bundle["santa"]["look"]["beside"] == "donkey" and ", for the donkey." in " ".join(santa.story(bundle, _at(2026, 12, 6, 19), [], 0))
+
+
+def test_there_is_one_last_present_also_when_an_animal_walks_along():
+    from dmm import sleigh
+
+    look = {**santa._SANTA, "beside": "donkey"}
+    size = {name: len(sleigh.build("on foot", {**look, "present": name, "unpacked": True}, None).points) - len(sleigh.build("on foot", look, None).points)
+            for name in santa.PRESENTS}
+    alone = {name: len(sleigh.build("on foot", {**santa._SANTA, "present": name, "unpacked": True}, None).points)
+             - len(sleigh.build("on foot", santa._SANTA, None).points) for name in santa.PRESENTS}
+    assert size == alone and all(size.values())
+
+
+def test_without_a_street_the_way_keeps_clear_of_the_houses_and_is_not_called_one():
+    """A hamlet whose map has houses and no road."""
+    from dmm import flight, place_scene
+
+    def house(x, y):
+        return place_scene.Building(np.array([(x - 6.0, y - 6.0), (x - 6.0, y + 6.0), (x + 6.0, y + 6.0), (x + 6.0, y - 6.0)]), 12.0, 0.0, None, True, (x, y))
+
+    place = place_scene.Place(66.5, 25.7, buildings=[house(30.0 * k, 4.0 * k) for k in range(-7, 8)])
+    route = flight.find_route(place)
+    assert not route.street and not route.roof.any()
+    loc = geo.locate("Rovaniemi, FI", allow_online=False)
+    said = santa._way_line({"way": "street", "mapped": True, "street": False, "sights": [], "look": {}}, loc)
+    assert said == "Come along, right across Rovaniemi."
+
+
+def test_the_last_present_is_the_one_that_is_drawn():
+    """It differs from place to place, never between two reports about one, and the lone bell keeps the scarf."""
+    seen = set()
+    for place in ("Oslo", "Chicago, US", "Lima", "Sydney, AU", "Rome, IT", "Duluth, US", "Honolulu"):
+        bundle = _bundle(place)
+        present = bundle["santa"]["look"]["present"]
+        what, why = santa.PRESENTS[present]
+        told = " ".join(santa.story(bundle, EVE, [], 0))
+        assert f"It is {what}, for {santa.RECEIVER[bundle['santa']['team']]}. {why}" in told
+        assert _bundle(place)["santa"]["look"]["present"] == present
+        seen.add(present)
+    assert seen == set(santa.PRESENTS)
+    munich = _bundle("Munich")
+    assert munich["santa"]["look"]["present"] == "scarf" and "It is a scarf, so it goes to the bell" in " ".join(santa.story(munich, EVE, [], 0))
+
+
 def test_the_story_tells_only_what_the_data_says():
     bundle = _bundle("Oslo", temp_c=-6.4)
     lines = santa.story(bundle, EVE, [], 0)
@@ -154,7 +257,7 @@ def test_the_switch_is_off_and_last_so_old_graphs_load():
 
     inputs = DMMSceneSource.INPUT_TYPES()
     options, extra = inputs["optional"]["santa_mode"]
-    assert list(inputs["optional"]) == ["santa_mode"] and options == list(contracts.SANTA_MODES)
+    assert list(inputs["optional"]) == ["santa_mode", "ai_pictures"] and options == list(contracts.SANTA_MODES)
     assert extra["default"] == contracts.SANTA_OFF == options[0]
     assert santa.plan({"location": {}}, contracts.SANTA_OFF, 0.0) is None
 
@@ -172,9 +275,50 @@ def test_off_leaves_the_bundle_alone_and_on_marks_it(monkeypatch, state_dir):
     run(bundle, 3, True, True, 0)
     run(bundle, 3, True, True, 0, True, contracts.SANTA_NOW)
     assert "santa" not in given[0] and "santa" not in bundle
-    assert given[1]["santa"]["team"] == "broom" and given[1]["lanes"]["hours"]["ahead"] == 26
+    assert given[1]["santa"]["who"] == "Babbo Natale" and given[1]["lanes"]["hours"]["ahead"] == 26
     assert "hours" not in bundle["lanes"]
     json.dumps(given[1]["santa"])
+
+
+def test_the_forecast_for_the_night_brings_its_credit(monkeypatch):
+    from dmm.nodes.locate_gather import _with_santa
+    from dmm.providers.feeds import OpenMeteoHours
+
+    bundle = {k: v for k, v in _bundle("Rome, IT").items() if k != "santa"}
+    monkeypatch.setattr(OpenMeteoHours, "fetch", lambda _self, _loc: {"status": "live", "data": None})
+    assert _with_santa(bundle, contracts.SANTA_NOW, False)["credits"] == [OpenMeteoHours.credit] and bundle["credits"] == []
+    assert _with_santa(dict(bundle, credits=[OpenMeteoHours.credit]), contracts.SANTA_NOW, False)["credits"] == [OpenMeteoHours.credit]
+    monkeypatch.setattr(OpenMeteoHours, "fetch", lambda _self, _loc: {"status": "failed", "data": None})
+    assert _with_santa(bundle, contracts.SANTA_NOW, False)["credits"] == []
+
+
+@pytest.mark.parametrize("day, hour, lad, away", [
+    (24, 2, "Candle-Stealer", 0), (12, 2, "Sheep-Cote Clod", 0), (12, 20, "Gully Gawk", 0), (23, 20, "Candle-Stealer", 0),
+])
+def test_after_midnight_it_is_still_the_night_of_the_same_yule_lad(day, hour, lad, away):
+    from datetime import datetime
+
+    assert santa._yule_lad(datetime(2026, 12, day, hour)) == (lad, away)
+
+
+@pytest.mark.parametrize("place, hat", [("Cartagena, CO", False), ("Sydney, AU", True)])
+def test_a_straw_hat_needs_somebody_to_wear_it(place, hat):
+    bundle = _bundle(place, temp_c=28.0)
+    told = " ".join(" ".join(santa.story(bundle, EVE + k * 86400, [], 0)) for k in range(4))
+    assert (bundle["santa"]["look"].get("hat") == "straw") == hat and (hat or "straw hat" not in told)
+
+
+@pytest.mark.parametrize("place, mapped, said, never", [
+    ("Rome, IT", True, "over the real streets of Rome", "made up"), ("Rome, IT", False, "no street map of Rome", "real streets"),
+    ("Rome, IT", None, "through the night of Rome", "real streets"), ("23.5, 11", False, "across the empty land", "water"),
+    ("0, -160", False, "over the water", "streets"), ("-37.07, -12.31", True, "over the real roads out here", "water"),
+])
+def test_the_voice_says_what_the_flight_can_show(place, mapped, said, never):
+    bundle = _bundle(place)
+    bundle["santa"]["mapped"] = mapped
+    told = " ".join(santa.story(bundle, EVE, [], 0))
+    assert said in told and never not in told
+    assert ("Sleep well" in told) == (place == "Rome, IT")
 
 
 # ---------------- labels ----------------
@@ -204,6 +348,35 @@ def test_a_drawn_day_is_labelled_for_what_is_in_it(replay_map):
     assert len(marked) + len(plain) == 3 and marked
     assert all("santa" in s["drawing"] for s in marked) and not any("santa" in s["drawing"] for s in plain)
     json.dumps(shots)
+
+
+@pytest.mark.parametrize("place, home, gold", [("Sydney, AU", ("the North Pole", 90.0, 0.0), True), ("Rovaniemi, FI", ("Korvatunturi", 68.07, 29.32), False),
+                                               ("Vienna, AT", None, False)])
+def test_the_way_from_home_is_drawn_on_the_globe_and_said_so(place, home, gold, monkeypatch, state_dir):
+    from dmm import drawing, globe
+
+    seen = {}
+    monkeypatch.setattr(globe.Opener, "_load_tiles", lambda self: None)
+    monkeypatch.setattr(drawing, "pictures", lambda job: seen.update(json.loads(json.dumps(job))) or [])
+    monkeypatch.setattr(globe, "_write_clip", lambda _pictures, *_a: 12)
+    loc = geo.locate(place, allow_online=False)
+    clip, _credits = globe.render_opener(loc, EVE, (416, 240), 25.0, "", home)
+    assert clip["label"] == (contracts.MAP_SANTA_LABEL if gold else contracts.MAP_LABEL) and clip["label"] in contracts.MAP_LABELS
+    draw, plain = globe.opener_painter(seen), globe.opener_painter({k: v for k, v in seen.items() if k != "home"})
+    changed = [int((np.abs(np.asarray(draw(i)).astype(int) - np.asarray(plain(i)).astype(int)).max(axis=2) > 40).sum()) for i in (0, 65, 174)]
+    assert changed[0] == changed[2] == 0 and (changed[1] > 60) == gold, changed
+
+
+def test_a_story_told_without_a_map_is_not_flown_over_one(monkeypatch, state_dir):
+    from dmm import day, drawing, flight, globe
+
+    seen = {}
+    monkeypatch.setattr(day, "town", lambda *_a: pytest.fail("the map was switched off"))
+    monkeypatch.setattr(drawing, "pictures", lambda job: seen.update(job) or [])
+    monkeypatch.setattr(globe, "_write_clip", lambda _pictures, *_a: 500)
+    monkeypatch.setattr(globe, "_clip", lambda _name, _out, frames, _fps, _t, label: {"label": label, "frames": frames})
+    clip, _credits = flight.render_flight(_bundle("Rome, IT"), EVE, 20.0, (416, 240), 25.0, 12.0)
+    assert clip["label"] == contracts.SANTA_SKY_LABEL and seen["worked_out"] is None
 
 
 def test_the_strip_says_when_it_is_a_forecast():
@@ -367,6 +540,109 @@ def test_the_flight_is_a_labelled_clip_even_at_sea(monkeypatch, state_dir):
     assert clip["frames"] == 30 and clip["film"]["times"][0] == bundle["santa"]["at"] and 0 < clip["postcard_s"] < 1.2
 
 
+@pytest.mark.parametrize("seconds", [20.0, 24.0, 45.0, 70.0])
+@pytest.mark.parametrize("reveal", [None, 0.0, 12.0, 60.0])
+def test_the_postcard_from_the_sea_has_the_traveller_on_it(seconds, reveal):
+    from dmm import flight, visitor
+
+    turn = flight._sea_turn(seconds, reveal)
+    at = min(turn + 0.5 * (seconds - turn), seconds - flight.CREDITS_S - 1)            # as in assemble._postcard
+    then = visitor.Crossing(SANTA, (1664, 960), seconds - turn, 0.27 * 960, lambda _u: 400, 1.2, -0.2)
+    x, half = then.start + (then.end - then.start) * (at - turn) / then.seconds, then.long * then.lens.f / then.away / 2
+    assert at > turn and 0 < x - half and x + half < 1664
+
+
+@pytest.fixture
+def ending(monkeypatch, state_dir):
+    """The end of a report with stand-ins for every clip, in the order they were asked for."""
+    from dmm import flight, globe
+    from dmm.nodes import assemble
+
+    made = []
+
+    def clip(name):
+        def make(*args, **_k):
+            seconds = next((a for a in args if isinstance(a, float) and 0 < a < 1000), 8.0) if name != "opener" else 8.0
+            made.append((name, seconds))
+            return {"shot_id": name, "frames": math.ceil(seconds * 25), "fps": 25.0}, []
+        return make
+
+    monkeypatch.setattr("dmm.assemble.mux._video_size", lambda _p: (416, 240))
+    monkeypatch.setattr(globe, "render_opener", clip("opener"))
+    monkeypatch.setattr(globe, "render_flyover", clip("flyover"))
+    monkeypatch.setattr(flight, "render_flight", clip("flight"))
+    one = {"shot_id": "s01", "mp4_path": "x.mp4", "frames": 100, "fps": 25.0}
+
+    def run(seconds, opener, fill):
+        made.clear()
+        clips, _b = assemble._with_map_clips([one], {"seconds": seconds}, _bundle("Rome, IT"), opener, fill)
+        shown = sum(c["frames"] / c["fps"] for c in clips) - assemble_fade() * (len(clips) - 1)
+        return [c["shot_id"] for c in clips], shown
+    return run
+
+
+def assemble_fade() -> float:
+    from dmm.assemble.mux import CROSSFADE_S
+
+    return CROSSFADE_S
+
+
+def test_santa_comes_even_with_opener_and_flyover_off(ending):
+    names, shown = ending(30.0, False, False)
+    assert names == ["s01", "flight"] and shown >= 30.0
+
+
+@pytest.mark.parametrize("seconds, opener, names", [
+    (50.0, True, ["opener", "s01", "flight"]), (70.0, True, ["opener", "s01", "flyover", "flight"]), (70.0, False, ["s01", "flyover", "flight"]),
+])
+def test_a_long_story_over_few_shots_never_ends_on_a_frozen_picture(ending, seconds, opener, names):
+    from dmm import flight
+
+    got, shown = ending(seconds, opener, True)
+    assert got == names and seconds <= shown < seconds + 6
+    got, shown = ending(seconds, opener, False)
+    assert "flyover" not in got and shown >= seconds, "without the flyover the flight is longer"
+    assert flight.LONGEST_S == 45.0
+
+
+def test_a_postcard_that_fails_does_not_cost_the_report(monkeypatch, state_dir):
+    from dmm.nodes import assemble
+
+    clip = {"shot_id": "s01", "mp4_path": "x.mp4", "frames": 100, "fps": 25.0}
+    monkeypatch.setattr(assemble, "_with_map_clips", lambda clips, _v, bundle, *_a: (clips, bundle))
+    monkeypatch.setattr("dmm.hud.burn_overlays", lambda clips, **_k: clips)
+    monkeypatch.setattr("dmm.acceptance.check_clips", lambda _clips: None)
+    monkeypatch.setattr("dmm.assemble.mux_report", lambda *_a, **_k: "report.mp4")
+    bundle = _bundle("Rome, IT")
+    assert assemble.DMMAssemble().execute([clip], {"seconds": 4.0}, music="off", bundle=bundle)["result"] == ("report.mp4",)
+
+
+@pytest.mark.parametrize("team, look, way", [("nine reindeer", santa._SANTA, "air"), ("three camels", santa._KINGS, "street"),
+                                             ("on foot", santa._LADS, "street"), ("donkey", santa._SANTA, "roofs")])
+def test_every_sight_the_story_names_lies_beside_the_way_travelled(town, team, look, way):
+    import dataclasses
+
+    from dmm import flight
+
+    route = flight.find_route(town).points
+    sights = [(f"Sight {k}", float(route[k][0]) + 30, float(route[k][1])) for k in range(15, len(route), 45)]
+    place = dataclasses.replace(town, landmarks=sights) if dataclasses.is_dataclass(town) else town
+    named = flight.sights_on_the_way(place, team, look, way)
+    assert named, "a way this full of sights has one to name"
+    at = {name: (x, y) for name, x, y in sights}
+    for seconds in (20.0, 45.0):
+        for reveal in (0.3 * seconds, 0.8 * seconds):
+            f = flight.Flight(place, team, look, way, seconds, reveal, sights=named)
+            stop = next(a for name, a, _b in f.scenes if name == "stop")
+            way_there = [f.pose(t, f.scene(t)[0])[:2] for t in np.arange(0.0, stop, 0.6)]
+            for name in named:
+                gap = min(math.dist(p, at[name]) for p in way_there)
+                assert gap <= flight.BESIDE_M + 5, (name, round(gap), seconds, reveal)
+    ahead = (route[1] - route[0]) / math.dist(route[1], route[0])
+    behind = dataclasses.replace(town, landmarks=[("Left Behind", *(route[0] - 100 * ahead))])       # nobody starts at the first metre
+    assert flight.sights_on_the_way(behind, team, look, way, flight.find_route(town)) == []
+
+
 # ---------------- roofs ----------------
 @pytest.mark.parametrize("shape", ["gabled", "hipped", "skillion", "pyramidal", "dome"])
 def test_roofs_stand_on_their_walls(shape):
@@ -502,3 +778,22 @@ def test_the_bells_ring_only_in_santa_mode(state_dir):
     plain, bells = music.render(6.0, {}, 1), music.render(6.0, {}, 1, bells=True)
     assert plain.shape == bells.shape and np.abs(plain - bells).max() > 0.005 and np.abs(bells).max() < 1.0
     assert music.write_bed(3.0, {}, 1) == music.write_bed(3.0, {}, 1, bells=False) != music.write_bed(3.0, {}, 1, bells=True)
+
+
+@pytest.mark.parametrize("hourly, said", [(True, "Thick cloud is forecast for tonight, so the red nose goes first."),
+                                          (False, "The sky is thick with cloud, so the red nose goes first.")])
+def test_only_a_forecast_is_called_a_forecast(hourly, said):
+    noon = datetime(2026, 12, 24, 17, tzinfo=timezone.utc).timestamp()
+    loc = {"name": "New York City", "country": "US", "lat": 40.71, "lon": -74.01, "timezone": "America/New_York"}
+    hours = {"time": [noon + 3600 * k for k in range(-24, 25)], "temp_c": [1.0] * 49, "humidity_pct": [80] * 49, "code": [3] * 49,
+             "cloud_pct": [97] * 49, "wind_kmh": [5.0] * 49, "snow_m": [0.0] * 49}
+    at, weather = santa.tonight(loc, noon, hours if hourly else None, {"cloud_pct": 95, "temp_c": 2.0})
+    assert at > noon + 9 * 3600
+    traveller = {"home": None, "team": "nine reindeer", "way": "air", "weather": weather, "look": {}, "at": at}
+    assert santa._asides({"created_at": noon, "lanes": {}}, traveller, loc) == [said]
+
+
+def test_a_home_with_two_names_is_said_with_its_commas():
+    bundle = _bundle("Athens, GR")
+    said = santa._asides(bundle, bundle["santa"], bundle["location"])[0]
+    assert re.fullmatch(r"From Caesarea, now Kayseri, it is about [\d,]+ kilometres to here\.", said), said

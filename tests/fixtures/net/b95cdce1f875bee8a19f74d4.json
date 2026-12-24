@@ -1,0 +1,9 @@
+{
+ "fetched_at": 1797665534.163062,
+ "headers": {
+  "Content-Type": "application/json; charset=utf-8"
+ },
+ "origin": "recorded, before snow_depth was asked for",
+ "status": 200,
+ "url": "https://api.open-meteo.com/v1/forecast?latitude=0&longitude=-160&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,wind_gusts_10m,snow_depth&timezone=GMT&timeformat=unixtime"
+}

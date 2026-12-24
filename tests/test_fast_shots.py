@@ -212,6 +212,8 @@ def test_daily_satellite_pictures_leave_out_the_dark_ones(monkeypatch):
     film, label, _last = films.satellite_days(NAIROBI, NOW, SMALL, paths.sub_dir("films") / "a.mp4")
     assert len(film["times"]) == 7 and film["clock"] == "day" and label.endswith("one picture a day, 7 days")
     assert max(film["times"]) < NOW - NOW % 86400                     # today is not finished yet
+    monkeypatch.setattr(films, "_fetch", lambda urls, *_a, **_k: _answers([_picture(i, dark=i in (3, 5)) for i in range(10)]))
+    assert films.satellite_days(NAIROBI, NOW, SMALL, paths.sub_dir("films") / "a.mp4")[1].endswith("one picture a day, 8 of 10 days")
     monkeypatch.setattr(films, "_fetch", lambda urls, *_a, **_k: _answers([_picture(i, dark=True) for i in range(10)]))
     with pytest.raises(films.NoFilm, match="0 of 10"):                # polar night
         films.satellite_days(NAIROBI, NOW, SMALL, paths.sub_dir("films") / "a.mp4")
@@ -286,6 +288,21 @@ def test_weather_moves_between_the_hours_and_gaps_are_bridged():
     now = day.weather_at(hours, 3600)
     assert now["temp_c"] == 15 and now["humidity_pct"] == 60 and now["cloud_pct"] is None and now["condition"]
     assert day.covers(hours, 0, 7200) and not day.covers(hours, -1, 7200) and not day.covers(None, 0, 1)
+    assert day.weather_at(hours, 1800)["condition"] == day.weather_at(hours, 1801)["condition"] == "light rain"
+
+
+@pytest.mark.parametrize(("condition", "rain"), [
+    ("light snow showers", False), ("snow showers", False), ("heavy snow", False), ("light showers", True),
+    ("freezing rain", True), ("drizzle", True), ("thunderstorm with hail", True), ("fog", False), ("", False), (None, False)])
+def test_no_rain_falls_in_snow_showers(condition, rain):
+    import random
+
+    from dmm import synthetic_still
+    from dmm.providers import feeds
+
+    assert feeds.rain_falls(condition) is rain
+    sky = synthetic_still._weather_marks(Image.new("RGB", (832, 480), (20, 22, 60)), {"condition": condition, "wind_kmh": 7}, random.Random(1), 2.0)  # noqa: S311 -- drawing
+    assert bool((np.asarray(sky) == (190, 200, 215)).all(axis=2).any()) is rain
 
 
 def _day_job(count=12):
@@ -306,6 +323,25 @@ def test_helpers_draw_the_same_pictures_in_the_same_order(monkeypatch):
     job = _day_job(12)
     alone = [day.painter(job)(i).convert("RGB").tobytes() for i in range(12)]
     assert list(drawing._from_helpers(job, 2)) == alone and drawing.helper_count(12) >= 1
+
+
+def test_helpers_start_in_the_python_of_the_portable_comfyui(monkeypatch):
+    """It never looks for modules in the folder it is started in, as with this setting (Python 3.11 and newer)."""
+    monkeypatch.setenv("PYTHONSAFEPATH", "1")
+    job = _day_job(12)
+    assert list(drawing._from_helpers(job, 2)) == [day.painter(job)(i).convert("RGB").tobytes() for i in range(12)]
+
+
+def test_a_helper_that_says_nothing_is_stopped(monkeypatch):
+    from dmm._shared import proc
+
+    real = proc.popen
+    monkeypatch.setattr(proc, "popen", lambda argv, **kw: real([argv[0], "-c", "import time; time.sleep(60)"], **kw))
+    monkeypatch.setattr(drawing, "PATIENCE_S", 0.5)
+    t0 = time.monotonic()
+    with pytest.raises(drawing.HelperStopped):
+        list(drawing._from_helpers({"size": [32, 18], "count": 12}, 2))
+    assert time.monotonic() - t0 < 30
 
 
 def test_a_stopped_helper_loses_no_picture(monkeypatch):
@@ -401,7 +437,7 @@ def test_narration_matches_what_is_shown():
     camera = {"source_kind": contracts.SRC_CAMERA, "motion": contracts.MOVE_MODEL}
     drawn = {"source_kind": contracts.SRC_SYNTHETIC, "motion": contracts.MOVE_DRAW}
     still = {"source_kind": contracts.SRC_SYNTHETIC, "motion": contracts.MOVE_ZOOM}
-    above = {"source_kind": contracts.SRC_SATELLITE, "motion": contracts.MOVE_FILM, "film": {"times": [0] * 9, "clock": "day"}}
+    above = {"source_kind": contracts.SRC_SATELLITE, "motion": contracts.MOVE_FILM, "film": {"times": [86400 * k for k in (0, 1, 2, 5, 6, 7, 8)], "clock": "day"}}
     text = said([camera, above], hours=_hours(low=1, high=20))
     assert "street pictures come from public cameras" in text and "live" not in text.lower()
     assert "satellite pictures show the last 9 days" in text
@@ -425,3 +461,21 @@ def test_the_ending_over_open_sea_is_the_region_from_space_or_a_moving_sky(monke
     assert space["frames"] / 25 >= 16 and "GOES-West" in space["label"] and films.GEOCOLOR_CREDIT in credits
     assert acceptance.clip_problems([dict(c, label_burned=True) for c in (sky, space)]) == []
     assert assemble._closing(_bundle(SEA), NOW, 2.0, SMALL, 25.0)[0]       # the sky needs weather, space does not
+
+
+@needs_ffmpeg
+def test_a_satellite_picture_that_reaches_the_polar_night_says_so(monkeypatch):
+    def half_black(seed):
+        pixels = np.random.default_rng(seed).integers(60, 255, (18, 32, 3), dtype=np.uint8)
+        pixels[:6] = 0
+        out = io.BytesIO()
+        Image.fromarray(pixels).resize((320, 180), Image.NEAREST).save(out, "JPEG")
+        return out.getvalue()
+
+    moscow = dict(SEA, name="Moscow", lat=55.75, lon=37.62)
+    out = paths.sub_dir("films") / "a.mp4"
+    monkeypatch.setattr(films, "_fetch", lambda urls, *_a, **_k: _answers([half_black(i) for i in range(10)]))
+    assert films.satellite_days(moscow, NOW, SMALL, out)[1].endswith("10 days" + contracts.DUSK_NOTE)
+    assert films.satellite_days(NAIROBI, NOW, SMALL, out)[1].endswith("10 days"), "no polar night in Kenya"
+    monkeypatch.setattr(films, "_fetch", lambda urls, *_a, **_k: _answers([_picture(i) for i in range(10)]))
+    assert films.satellite_days(moscow, NOW, SMALL, out)[1].endswith("10 days"), "nothing black"

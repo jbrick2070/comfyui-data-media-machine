@@ -48,7 +48,8 @@ log = logging.getLogger("data_media_machine.assemble")
 CROSSFADE_S = 0.25
 #: A crossfade never takes more than this share of the shortest clip.
 CROSSFADE_MAX_SHARE = 0.4
-MUSIC_GAIN = 0.30
+LOUDEST = 0.93                             # of the finished sound; the voice alone stays below it
+MUSIC_GAIN = 0.70                          # next to a voice at dmm.voice.level.VOICE_LUFS
 OUTPUT_SAMPLE_RATE = 48000
 AAC_BITRATE = "192k"
 FFMPEG_TIMEOUT_S = 1800
@@ -83,8 +84,7 @@ def _run(argv: list, step: str) -> None:
     except dmm_proc.TimeoutExpired as exc:
         raise AssembleError("%s: ffmpeg timed out after %ss" % (step, FFMPEG_TIMEOUT_S)) from exc
     if result.returncode != 0:
-        tail = (result.stderr or "").strip()[-600:]
-        raise AssembleError("%s: ffmpeg failed: %s" % (step, paths.redact(tail)))
+        raise AssembleError("%s: ffmpeg failed: %s" % (step, paths.redact((result.stderr or "").strip())[-600:]))
 
 
 def _run_fed(argv: list, chunks, step: str) -> None:
@@ -112,7 +112,7 @@ def _run_fed(argv: list, chunks, step: str) -> None:
             raise
         if code != 0:
             errors.seek(0)
-            raise AssembleError("%s failed: %s" % (step, paths.redact(errors.read()[-400:].decode("utf-8", "replace"))))
+            raise AssembleError("%s failed: %s" % (step, paths.redact(errors.read().decode("utf-8", "replace"))[-400:]))
 
 
 def probe_duration(path, stream: str) -> float:
@@ -222,19 +222,26 @@ def video_command(ffmpeg: str, clip_paths: list, durations: list, plan: dict,
 
 def audio_command(ffmpeg: str, voice_wav: Path, music_wav: Optional[Path], target_s: float, out: Path) -> list:
     fmt = "aformat=sample_fmts=fltp:sample_rates=%d:channel_layouts=stereo" % OUTPUT_SAMPLE_RATE
+    voice = "aformat=sample_fmts=fltp:sample_rates=%d,pan=stereo|c0=c0|c1=c0" % OUTPUT_SAMPLE_RATE   # aformat alone takes 3 dB off
     pad = "apad=whole_dur=%.6f,atrim=duration=%.6f" % (target_s, target_s)
+    # New peaks can come up at another sample rate and with music under the voice. The limiter
+    # looks 5 ms ahead and is late by that; older ffmpegs cannot make up for it themselves.
+    late = OUTPUT_SAMPLE_RATE * 5 // 1000 - 1
+    limit = "apad=pad_len=%d,alimiter=limit=%.2f:attack=5:level=0,atrim=start_sample=%d,asetpts=PTS-STARTPTS" % (late, LOUDEST, late)
     argv = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(voice_wav)]
     if music_wav is None:
-        graph = "[0:a]%s,%s[aout]" % (fmt, pad)
+        graph = "[0:a]%s,%s,%s[aout]" % (voice, limit, pad)
     else:
         fade_start = max(0.0, target_s - 1.5)
         argv += ["-stream_loop", "-1", "-i", str(music_wav)]
         graph = ";".join([
-            "[0:a]%s,%s,asplit=2[nar][key]" % (fmt, pad),
-            "[1:a]%s,volume=%.3f,atrim=duration=%.6f[mus]" % (fmt, MUSIC_GAIN, target_s),
-            "[mus][key]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=400[duck]",
-            "[nar][duck]amix=inputs=2:duration=first:normalize=0,"
-            "afade=t=out:st=%.6f:d=1.5,%s[aout]" % (fade_start, pad),
+            "[0:a]%s,%s,asplit=2[nar][key]" % (voice, pad),
+            # longer than the voice: when both ended together, the music could end first
+            "[1:a]%s,volume=%.3f,atrim=duration=%.6f[mus]" % (fmt, MUSIC_GAIN, target_s + 1),
+            # only the music fades out: the voice may still be saying good night
+            "[mus][key]sidechaincompress=threshold=0.046:ratio=8:attack=20:release=400,"
+            "afade=t=out:st=%.6f:d=1.5[duck]" % fade_start,
+            "[nar][duck]amix=inputs=2:duration=first:normalize=0,%s,%s[aout]" % (limit, pad),
         ])
     argv += ["-filter_complex", graph, "-map", "[aout]", "-c:a", "pcm_s16le",
              "-ar", str(OUTPUT_SAMPLE_RATE), "-map_metadata", "-1", str(out)]
@@ -246,6 +253,7 @@ def mux_command(ffmpeg: str, video: Path, audio: Path, out: Path) -> list:
             "-i", str(video), "-i", str(audio),
             "-map", "0:v:0", "-map", "1:a:0",
             "-c:v", "copy", "-c:a", "aac", "-b:a", AAC_BITRATE,
+            "-aac_pns", "0",        # else a sharp "s" becomes random noise, now and then louder than the limit
             "-map_metadata", "-1", "-movflags", "+faststart", str(out)]
     if "-shortest" in argv:
         raise AssembleError("-shortest must never appear in the mux")
@@ -261,7 +269,7 @@ def _unique_output(stem: str) -> Path:
     out_dir = paths.output_dir()
     candidate = out_dir / (stem + ".mp4")
     n = 1
-    while candidate.exists() or candidate.with_suffix(".json").exists():
+    while any(candidate.with_suffix(end).exists() for end in (".mp4", ".json", ".srt")):
         candidate = out_dir / ("%s_%04d.mp4" % (stem, n))
         n += 1
     return candidate
@@ -281,7 +289,7 @@ def _video_size(path: Path) -> tuple:
 
 
 def build_manifest(final_name: str, clips: list, voice: Voice, music: bool, plan: dict,
-                   fps: float, measured: dict) -> dict:
+                   fps: float, measured: dict, credits=()) -> dict:
     """The record written beside the MP4. Names relative to output/ only."""
     from ..version import DMM_VERSION
 
@@ -298,16 +306,18 @@ def build_manifest(final_name: str, clips: list, voice: Voice, music: bool, plan
         "measured": {k: round(v, 6) for k, v in measured.items()},
         "narration_s": round(float(voice.get("seconds", 0.0)), 6),
         "music": bool(music),
+        "credits": [str(c) for c in credits],         # who has to be named when the report is shown
         "clips": [{
             "shot_id": str(c.get("shot_id", "")),
             "source_kind": str(c.get("source_kind", "")),
             "label": paths.redact(str(c.get("label", ""))),
             "frames": int(c.get("frames", 0)),
+            **({"prompts": {k: paths.redact(str(v)) for k, v in c["prompts"].items()}} if c.get("prompts") else {}),
         } for c in clips],
     }
 
 
-def mux_report(clips: list[Clip], voice: Voice, music_wav: Optional[str], out_name: str) -> str:
+def mux_report(clips: list[Clip], voice: Voice, music_wav: Optional[str], out_name: str, credits=()) -> str:
     """Assemble the report and return its path RELATIVE to the output folder.
 
     ``clips`` and ``voice`` are DMM records (paths relative to the state
@@ -372,12 +382,19 @@ def mux_report(clips: list[Clip], voice: Voice, music_wav: Optional[str], out_na
         os.replace(tmp_final, final)
         rel = final.relative_to(paths.output_dir()).as_posix()
         manifest = build_manifest(rel, clips, voice, music is not None, plan, fps_f,
-                                  {"video_s": fv, "audio_s": fa})
+                                  {"video_s": fv, "audio_s": fa}, credits)
         tmp_manifest = final.with_suffix(".json.part")
         with open(tmp_manifest, "w", encoding="utf-8") as fh:
             json.dump(manifest, fh, indent=2, ensure_ascii=False)
             fh.write("\n")
         os.replace(tmp_manifest, final.with_suffix(".json"))
+        if voice.get("text"):
+            from ..captions import write_for
+
+            try:
+                write_for(final, voice["text"], voice_wav)
+            except Exception as exc:  # noqa: BLE001 -- the report itself is finished
+                log.warning("[DMM.assemble] no captions: %s: %s", type(exc).__name__, paths.redact(str(exc)))
         log.info("[DMM.assemble] report written: %s (%.2f s, %d frames)", rel, plan["target_s"], plan["frames"])
         return rel
     finally:

@@ -95,6 +95,23 @@ def test_bad_points_are_not_hills_or_trenches(world):
     assert ground.facts(ground.load(LAT, LON))["highest_m"] < 10
 
 
+def _needle(e, n, level):
+    """A point 150 m high on level ground, seen by both zoom levels."""
+    return lambda lat, lon: np.where(np.hypot(*(a - b for a, b in zip(_km(lat, lon), (e, n)))) < 0.3, 150.0, level)
+
+
+def test_a_pylon_on_a_flat_shore_is_not_land_but_a_rock_in_the_sea_is(world):
+    world(_needle(12 + 8.6, 0.0, 3.0), island_km=9.0)                       # 400 m from the shore of a flat island
+    assert ground.facts(ground.load(LAT, LON))["highest_m"] < 10
+    def low_cone(lat, lon):                                                 # 20 m high, in water of 10 m
+        e, n = _km(lat, lon)
+        return np.maximum(20 - 40 * np.hypot(e - 12, n), -10.0)
+    world(low_cone, island_km=0.5)
+    assert ground.facts(ground.load(LAT, LON))["highest_m"] >= 10
+    world(_needle(12, 0.0, -20.0), island_km=0.5)                           # as Ball's Pyramid stands
+    assert ground.facts(ground.load(LAT, LON))["highest_m"] > 100
+
+
 @pytest.mark.parametrize("lat, lon", [(-16.8, 179.9), (52.0, -179.8), (88.0, 10.0), (-90.0, 0.0)])
 def test_no_slice_where_the_heights_are_torn_or_end(lat, lon, world):
     world(_island)
@@ -143,10 +160,27 @@ def test_the_whole_slice_moves_and_fits_the_picture(world):
     ((276, 291, 232, None), "rises no higher than about 290 metres above sea level"),
     ((1606, 4496, 269, None), "climbs from about 270 to about 4,500 metres above sea level"),
     ((0, None, None, 0), None),
+    ((-2, None, None, 80), "The water here is shallow, and within 40 kilometres the sea floor drops to about 80 metres."),
+    ((1, 2, 1, None), "the land lies hardly higher than the sea"),
+    ((-9, 2, -29, None), "about 30 metres below sea level to the level of the sea."),
 ])
 def test_what_the_voice_says(facts, said):
     line = _ground_line(dict(zip(("here_m", "highest_m", "lowest_m", "deepest_m"), facts), radius_km=40))
     assert (said in line and line.endswith(".")) if said else line == ""
+
+
+@pytest.mark.parametrize("facts, said", [
+    ((23, 82, 0, 4127), "Within about 25 miles, the land rises to about 270 feet and the sea floor drops to about 13,500 feet"),
+    ((1606, 4496, 269, None), "climbs from about 880 to about 14,800 feet above sea level")])
+def test_the_voice_says_feet_and_miles_in_the_united_states(facts, said):
+    assert said in _ground_line(dict(zip(("here_m", "highest_m", "lowest_m", "deepest_m"), facts), radius_km=40), "F", "mph")
+
+
+@pytest.mark.parametrize("country, sign", [("US", "ft"), ("CA", "m")])
+def test_the_lines_on_the_cut_are_round_numbers_in_both_units(world, country, sign):
+    world(_island, island_km=9.0)
+    s = ground.Slice(dict(LOC, country=country), SIZE, 1.0)
+    assert s.sign == sign and round(s.step / s.unit, 6) in ground.STEPS and s.frame(0.9)
 
 
 def test_the_ground_lane_speaks_near_the_end_and_fails_quietly(world, monkeypatch):
@@ -200,3 +234,58 @@ def test_the_slice_is_a_labelled_clip(world):
     assert acceptance.clip_problems([dict(clip, label_burned=True)]) == []
     assert acceptance.clip_problems([dict(clip, label="Slice", label_burned=True)])
     assert acceptance.manifest_problems({"clips": [dict(clip, label="Slice")]})
+
+
+# ---------------- lakes and rivers ----------------
+def _ring(east_km, north_km, radius_km, hole=False):
+    turn = np.linspace(0, 2 * np.pi, 73) * (1 if hole else -1)
+    return np.column_stack([LON + (east_km + radius_km * np.cos(turn)) / (111.2 * math.cos(math.radians(LAT))), LAT + (north_km + radius_km * np.sin(turn)) / 111.2])
+
+
+@pytest.fixture
+def lake_land(world, monkeypatch):
+    """A plain at 200 m that rises to the north, with a lake whose bed the heights have, and
+    a river bed 60 m deep."""
+    def height(lat, lon):
+        e, n = _km(lat, lon)
+        plain = 200 + 10 * np.clip(n, 0, None)
+        plain = np.where(np.hypot(e, n + 15) < 9, 200 - 12 * (9 - np.hypot(e, n + 15)), plain)
+        plain = np.where(np.hypot(e, n + 15) < 2, 215, plain)                     # an island
+        return np.where(np.hypot(e - 25, n + 10) < 2, 140, plain)
+
+    world(height)
+
+    def use(*water):
+        monkeypatch.setattr(maptiles, "features_near", lambda *_a: {"water": list(water)})
+        return ground.load(LAT, LON)
+    return use
+
+
+def test_a_lake_is_filled_up_to_its_shore(lake_land):
+    bed = ground.facts(lake_land())
+    assert bed["lowest_m"] < 150, "without the map the bed of the lake counts as land"
+    lake = (3, {"class": "lake"}, [_ring(0, -15, 9), _ring(0, -15, 2, hole=True)])
+    block = lake_land(lake, (3, {"class": "river"}, [_ring(25, -10, 2)]))
+    f = ground.facts(block)
+    assert f["lowest_m"] == pytest.approx(200, abs=3) and f["deepest_m"] is None
+    assert np.ptp(block.ground[block.lake]) < 4 and block.ground[block.lake].mean() == pytest.approx(198, abs=4)
+    row = round((-15 / ground.REACH_KM + 1) / 2 * (ground.CELLS - 1))
+    assert block.ground[row, ground.CELLS // 2] == pytest.approx(215, abs=3) and not block.lake[row, ground.CELLS // 2], "the island stays"
+
+
+def test_two_lakes_side_by_side_keep_their_own_levels():
+    heights, sea = np.full((60, 60), 300.0, np.float32), np.zeros((60, 60), bool)
+    heights[:, 30:] = 120.0
+    def pool(x0, x1):
+        return [np.array([(x0, 10), (x1, 10), (x1, 50), (x0, 50)], float)]
+    filled, _lakes = ground._fill_lakes(heights, [pool(5, 28), pool(31, 45)], sea)          # a dam of two cells between them
+    assert filled[30, 15] == pytest.approx(300) and filled[30, 40] == pytest.approx(120)
+
+
+def test_a_lake_in_two_map_tiles_has_one_level(lake_land):
+    whole = _ring(0, -15, 9)
+    left, right = np.array(whole), np.array(whole)
+    left[:, 0], right[:, 0] = np.minimum(whole[:, 0], LON), np.maximum(whole[:, 0], LON)
+    block = lake_land((3, {"class": "lake"}, [left]), (3, {"class": "lake"}, [right]))
+    level = block.ground[block.lake & (block.ground < 205)]                     # the island is not on this map
+    assert np.ptp(level) < 4 and level.mean() == pytest.approx(198, abs=4)

@@ -39,6 +39,7 @@ class ModelFile:
     revision: str
     repo_path: str
     folder_keys: tuple = ()
+    fetch: bool = True      # False: used when it is there, but not what the script fetches
 
     def keys(self):
         return self.folder_keys or (self.subfolder,)
@@ -116,6 +117,44 @@ WEIGHTS = {
     ),
 }
 
+_Z_IMAGE_REPO = "Comfy-Org/Z-Image-Turbo"
+_Z_IMAGE_REV = "6fc90a3b1b653e935a0d175e260736de25b84df5"
+
+
+def _z_image(folder: str, name: str, size: int, sha256: str, fetch: bool = True) -> ModelFile:
+    keys = {"diffusion_models": ("diffusion_models", "unet"), "text_encoders": ("text_encoders", "clip")}.get(folder, ())
+    return ModelFile(name, folder, size, sha256, _Z_IMAGE_REPO, _Z_IMAGE_REV, "split_files/%s/%s" % (folder, name), keys, fetch)
+
+
+#: Z-Image Turbo (Apache-2.0) for AI pictures. For each part any one file will do; the first
+#: one that is installed is used. The fp4 one runs on NVIDIA Blackwell cards only. Sizes and
+#: digests were read from the Hugging Face Hub on 2026-12-23.
+STILL_FILES = {
+    "unet": (
+        _z_image("diffusion_models", "z_image_turbo_nvfp4.safetensors", 4_509_509_600,
+                 "a553c889dbcb910de4c98293237573219a37007c1074a3f04576646a088bd5c8", fetch=False),
+        _z_image("diffusion_models", "z_image_turbo_int8_convrot.safetensors", 6_201_001_296,
+                 "be517ebd47c912a5626a588e1aeea43e6be4a43c0cdcd2b48a2a780d9f358635"),
+        _z_image("diffusion_models", "z_image_turbo_bf16.safetensors", 12_309_866_400,
+                 "2407613050b809ffdff18a4ac99af83ea6b95443ecebdf80e064a79c825574a6", fetch=False),
+    ),
+    "clip": (
+        _z_image("text_encoders", "qwen_3_4b_fp8_mixed.safetensors", 5_631_994_051,
+                 "72450b19758172c5a7273cf7de729d1c17e7f434a104a00167624cba94f68f15"),
+        _z_image("text_encoders", "qwen_3_4b.safetensors", 8_044_982_048,
+                 "6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a", fetch=False),
+    ),
+    "vae": (
+        _z_image("vae", "ae.safetensors", 335_304_388, "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"),
+    ),
+}
+
+
+def still_downloads() -> tuple:
+    """What the provision script fetches for AI pictures: one file for each part."""
+    return tuple(f for choices in STILL_FILES.values() for f in choices if f.fetch)
+
+
 _models_root_override = None
 
 
@@ -165,25 +204,24 @@ def files_for(tier: str):
                          % (tier, ", ".join(sorted(WEIGHTS)))) from None
 
 
+def problem_with(entry: ModelFile) -> str:
+    """Why ``entry`` cannot be loaded, or ""."""
+    path = resolve(entry)
+    if path is None:
+        return "not found"
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        size = -1
+    return "%d of %d bytes: truncated download" % (max(size, 0), entry.size) if size < entry.size else ""
+
+
 def check_files(tier: str):
     """``[(name, subfolder, problem), ...]`` for every file that is absent or
     smaller than its expected size. Empty means the tier can start. Sizes only:
     hashing 20 GB on every run would cost more than the render; the provision
     script verifies digests."""
-    problems = []
-    for entry in files_for(tier):
-        path = resolve(entry)
-        if path is None:
-            problems.append((entry.name, entry.subfolder, "not found"))
-            continue
-        try:
-            size = os.path.getsize(path)
-        except OSError:
-            size = -1
-        if size < entry.size:
-            problems.append((entry.name, entry.subfolder,
-                             "%d of %d bytes: truncated download" % (max(size, 0), entry.size)))
-    return problems
+    return [(entry.name, entry.subfolder, problem) for entry in files_for(tier) if (problem := problem_with(entry))]
 
 
 def require_files(tier: str):
@@ -195,5 +233,5 @@ def require_files(tier: str):
     return {entry.name: resolve(entry) for entry in files_for(tier)}
 
 
-__all__ = ["TO_PIN", "ModelFile", "WEIGHTS", "files_for", "check_files",
-           "require_files", "resolve", "set_models_root_for_tests"]
+__all__ = ["TO_PIN", "ModelFile", "STILL_FILES", "WEIGHTS", "files_for", "check_files", "problem_with",
+           "require_files", "resolve", "still_downloads", "set_models_root_for_tests"]

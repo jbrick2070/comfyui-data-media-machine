@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from . import net, paths
-from .contracts import CAMERA_FILM_LABEL, CAMERA_FILM_SANTA_LABEL, SATELLITE_LABEL, TRAIL_NOTE
+from .contracts import CAMERA_FILM_LABEL, CAMERA_FILM_SANTA_LABEL, DUSK_NOTE, SATELLITE_LABEL, TRAIL_NOTE
 from .geo import haversine_km
 from .providers.cameras import CAMERA_PROVIDERS, GIBS_HOSTS, GIBS_LAYERS, gibs_passes, gibs_urls
 
@@ -196,7 +196,29 @@ def satellite_days(loc: dict, now: float, size: tuple[int, int], out: Path) -> t
     else:
         raise NoFilm("only %d of %d daily satellite pictures show anything" % (len(got), DAYS))
     film = dict(write_film(got, size, out, _marker(loc["name"])), clock="day")
-    return film, f"{SATELLITE_LABEL}, one picture a day, {len(got)} days", _picture(got[-1][1])
+    last = _picture(got[-1][1])
+    note = DUSK_NOTE if _reaches_the_dusk(last, loc["lat"], got[-1][0]) else ""
+    span = days_shown(film["times"])
+    days = f"{span} days" if span == len(got) else f"{len(got)} of {span} days"
+    return film, f"{SATELLITE_LABEL}, one picture a day, {days}{note}", last
+
+
+def days_shown(times: list) -> int:
+    """From the first to the last picture of a film with one a day; a cloudy pass may be missing."""
+    return round((times[-1] - times[0]) / 86400) + 1
+
+
+def _reaches_the_dusk(img, lat: float, when: float) -> bool:
+    """True when the side towards the pole is black because the winter sun stays too low there for
+    NASA's daily pictures."""
+    import numpy as np
+
+    from .sun import subsolar_point
+
+    away = 1 if lat >= 0 else -1
+    noon = 90 - abs(lat + away * DAILY_HALF_KM * ASK[1] / ASK[0] / 111 - subsolar_point(when)[0])
+    rows = np.asarray(img.convert("L").resize((64, 64))).max(axis=1) < 10
+    return noon < 12 and bool((rows[:4] if away > 0 else rows[-4:]).all())
 
 
 # ---------------- cameras ----------------

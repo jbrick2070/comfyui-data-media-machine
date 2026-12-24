@@ -53,7 +53,7 @@ def test_the_small_model_is_asked_for_by_name_on_a_bigger_card(camera_shot, monk
 def test_missing_files_name_the_tier_to_fetch(camera_shot, monkeypatch):
     from dmm._video import weights
     monkeypatch.setattr(weights, "check_files", lambda _t: [("a.safetensors", "vae", "missing")])
-    with pytest.raises(weights.ModelFilesMissing, match="dmm_provision.py --tier 8gb_lite"):
+    with pytest.raises(weights.ModelFilesMissing, match=r"dmm_provision.py --comfy-root C:\\ComfyUI --tier 8gb_lite`"):
         render.render_shots([camera_shot], "16gb", 1, video_model=SMALL)
 
 

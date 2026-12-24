@@ -27,7 +27,8 @@ SRC_CAMERA = "camera"
 SRC_SATELLITE = "satellite"
 SRC_SYNTHETIC = "synthetic"
 SRC_MAP = "map"
-SourceKind = Literal["camera", "satellite", "synthetic", "map"]
+SRC_GENERATED = "generated"
+SourceKind = Literal["camera", "satellite", "synthetic", "map", "generated"]
 
 #: Burned onto every shot that is not a live camera frame. Cannot be turned off.
 SYNTHETIC_LABEL = "No live view nearby, scene drawn from data"
@@ -58,9 +59,18 @@ SLICE_LABEL = "Slice through the ground, drawn from height data, not a live view
 #: The flight of Santa mode, over the map or, where there is none, over open water.
 SANTA_LABEL = "Santa mode: a story drawn on the real map, not a live view"
 SANTA_SKY_LABEL = "Santa mode: a story drawn from sun and weather data, not a live view"
-MAP_LABELS = (MAP_LABEL, SLICE_LABEL, SANTA_LABEL, SANTA_SKY_LABEL)
+#: The opener with the traveller's way from home on the globe.
+MAP_SANTA_LABEL = "Animated map drawn from open data, gold trail added, not a live view"
+MAP_LABELS = (MAP_LABEL, MAP_SANTA_LABEL, SLICE_LABEL, SANTA_LABEL, SANTA_SKY_LABEL)
+#: A picture an AI model made up. The data chose what is in it, nobody saw it.
+GENERATED_LABEL = "Picture made by AI from map and weather data, not a live view"
+GENERATED_SANTA_LABEL = "Santa mode: a story picture made by AI, not a live view"
+#: The same where the map or the weather of the place is missing.
+GENERATED_BARE_LABEL = "Picture made by AI, not a live view"
+GENERATED_LABELS = (GENERATED_LABEL, GENERATED_SANTA_LABEL, GENERATED_BARE_LABEL)
 #: Ends the label of a satellite film with the traveller's trail on it.
 TRAIL_NOTE = ", gold trail drawn in"
+DUSK_NOTE = " (black: the winter sun is too low there)"
 
 # ---- what moves the picture ----
 MOVE_MODEL = "model"  # the video model animates the still
@@ -97,6 +107,7 @@ class Location(TypedDict):
     timezone: str        # IANA name, "UTC" when unknown
     radius_km: float     # search radius for nearby feeds
     source: str          # "geonames_bundled", "open_meteo_geocoder", "coordinates"
+    setting: str         # "town", "land" (far from any town) or "water"; read it with geo.setting_of
 
 
 class Lane(TypedDict):
@@ -129,6 +140,7 @@ class Shot(TypedDict):
     motion: str              # MOVE_MODEL, MOVE_FILM, MOVE_DRAW or MOVE_ZOOM
     film: dict               # MOVE_FILM: {"clip" (relative path), "frames", "fps", "times", "show", "clock"}
     drawing: dict            # MOVE_DRAW and camera shots: a job for dmm.day, without its size and count
+    ai: dict                 # a brief of dmm.imagine when the shot is to be generated instead of drawn, else absent
     frames: int              # legal clip length from the frame contract
 
 
@@ -143,6 +155,7 @@ class Voice(TypedDict):
     wav_path: str            # RELATIVE to the DMM state dir
     seconds: float
     sample_rate: int
+    text: str                # what is said, for the captions; may be absent
 
 
 class Clip(TypedDict):
@@ -155,3 +168,4 @@ class Clip(TypedDict):
     seconds_to_render: float
     peak_vram_gib: float     # 0.0 when not measured (CPU or test)
     film: dict               # when time passes in the clip: {"times", "show", "clock"}, else absent
+    prompts: dict            # generated clips: {"still", "motion", "by"}, else absent
