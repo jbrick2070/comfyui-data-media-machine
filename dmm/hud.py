@@ -52,7 +52,9 @@ def _lines_at(bundle: dict, t: float, clock: str) -> tuple[str, str]:
     hours = ((bundle.get("lanes") or {}).get("hours") or {}).get("data")
     known = day.covers(hours, t, t)
     lanes = {"weather": {"status": "live", "data": day.weather_at(hours, t)}} if known else {}
-    return data_lines({"location": bundle["location"], "lanes": lanes}, t)
+    top, strip = data_lines({"location": bundle["location"], "lanes": lanes}, t)
+    ahead = known and t > (bundle.get("created_at") or t) + 3600
+    return top, "FORECAST   " + strip if ahead else strip
 
 
 def data_lines(bundle: dict, now: float) -> tuple[str, str]:
@@ -168,9 +170,12 @@ def burn_overlays(clips: list[Clip], bundle: dict | None = None, now: float | No
 
         if film and bundle:
             rate = "%.6f" % (float(clip["fps"]) / film["show"])
+            # a long last clip keeps its credits for the end
+            shown_from = clip["frames"] / float(clip["fps"]) - clip.get("credits_s", 1e9)
             _run_fed(burn(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", "%dx%d" % tuple(size), "-r", rate, "-i", "-"]),
-                     (overlay_image(size, label, *_lines_at(bundle, t, film["clock"]), owed, style).tobytes()
-                      for t in film["times"]), "overlay")
+                     (overlay_image(size, label, *_lines_at(bundle, t, film["clock"]),
+                                    owed if (k + 1) * film["show"] / float(clip["fps"]) > shown_from else "", style).tobytes()
+                      for k, t in enumerate(film["times"])), "overlay")
         else:
             overlay_image(size, label, "" if opener else top, "" if opener else strip, owed, style).save(png)
             _run(burn(["-i", str(png)]), "overlay")

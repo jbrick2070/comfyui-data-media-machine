@@ -9,7 +9,7 @@ picture ``i``. Jobs are ``town_day``, ``sky_day`` (open sea, or no map),
 from __future__ import annotations
 
 from . import paths
-from .contracts import DAY_MAP_LABEL, DAY_SKY_LABEL
+from .contracts import DAY_MAP_LABEL, DAY_MAP_SANTA_LABEL, DAY_SKY_LABEL, DAY_SKY_SANTA_LABEL
 
 DAY_S = 86400.0
 #: Pictures in a drawn day, shared between the shots that show it.
@@ -22,6 +22,7 @@ DRIFT = 1.6
 #: The hourly values a drawing uses.
 SERIES = ("temp_c", "humidity_pct", "code", "cloud_pct", "wind_kmh")
 LABELS = {"town_day": DAY_MAP_LABEL, "sky_day": DAY_SKY_LABEL}
+SANTA_LABELS = {"town_day": DAY_MAP_SANTA_LABEL, "sky_day": DAY_SKY_SANTA_LABEL}
 
 
 def covers(hours: dict | None, start: float, end: float) -> bool:
@@ -96,8 +97,19 @@ def _day_painter(job: dict):
     place = town(lat, lon) if job["kind"] == "town_day" else None
     if job["kind"] == "town_day" and place is None:
         raise RuntimeError("the map went away between choosing the shot and drawing it")
+    add = None
+    if job.get("santa"):
+        from . import visitor
+        add = visitor.over_town(job, times(job), 25 / 2)
 
     def picture(i: int):
+        view = place_scene.view_for(place, job["role"], job["index"], turn=SWING * (i / max(1, job["count"] - 1) - 0.5)) if place else None
+        img = drawn(i, view)
+        if add:
+            add(img, i, view)
+        return img
+
+    def drawn(i: int, view):
         v = i / max(1, job["count"] - 1)
         u = first + (last - first) * v              # how much of the day has passed
         t = job["start"] + (job["end"] - job["start"]) * u
@@ -105,7 +117,6 @@ def _day_painter(job: dict):
         if place is None:
             return _blend(_skies(lat, lon, hours, t), lambda key: synthetic_still.scene(
                 weather, key, lat, lon, t, size, seed=job["seed"], marine=job.get("marine"), drift=drift, phase=phase))
-        view = place_scene.view_for(place, job["role"], job["index"], turn=SWING * (v - 0.5))
         return _blend(_skies(lat, lon, hours, t), lambda key: place_scene.draw(
             place, view, weather, t, size, seed=job["seed"], phase=phase, supersample=1.0, key=key, drift=drift))
 
@@ -127,6 +138,11 @@ def _inset_painter(job: dict):
     fit = min(W * 0.60 / photo.width, H * 0.70 / photo.height)
     photo = photo.resize((round(photo.width * fit), round(photo.height * fit)), Image.Resampling.LANCZOS)
     x, y, edge = round(W * 0.03), round(H * 0.10), max(2, H // 240)     # the credits go on the right
+    pass_by = light = None
+    if job.get("santa") and job["santa"]["way"] != "street":
+        from . import sleigh, visitor
+        light = sleigh.MOONLIGHT if sun_position(job["lat"], job["lon"], now)[0] < visitor.DUSK else sleigh.DAYLIGHT
+        pass_by = visitor.Crossing(job["santa"], size, job["count"] / 12.5 * 0.9, 0.13 * H, lambda u: H * (0.34 - 0.10 * u), 0.45, 1.15)
 
     def picture(i: int):
         v, phase = i / max(1, job["count"] - 1), i * 0.08
@@ -140,6 +156,8 @@ def _inset_painter(job: dict):
             img = place_scene.draw(place, view, weather, now, size, seed=job["seed"], phase=phase, supersample=1.0,
                                    max_buildings=1200)
         img = ImageEnhance.Brightness(img.convert("RGB")).enhance(0.9)
+        if pass_by:                      # comes out from behind the photo
+            pass_by.paint(img, i / 12.5, (0.0, 0.0), light)
         ImageDraw.Draw(img).rectangle([x - edge, y - edge, x + photo.width + edge - 1, y + photo.height + edge - 1],
                                       fill=(255, 220, 120))
         img.paste(photo, (x, y))
@@ -154,9 +172,10 @@ def painter(job: dict):
         return _day_painter(job)
     if job["kind"] == "inset":
         return _inset_painter(job)
-    from . import globe, ground
+    from . import flight, globe, ground
 
-    return {"flyover": globe.flyover_painter, "opener": globe.opener_painter, "slice": ground.painter}[job["kind"]](job)
+    return {"flyover": globe.flyover_painter, "opener": globe.opener_painter, "slice": ground.painter,
+            "flight": flight.painter}[job["kind"]](job)
 
 
 def times(job: dict) -> list[float]:

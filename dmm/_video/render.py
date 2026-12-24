@@ -41,7 +41,7 @@ import shutil
 import time
 
 from .. import paths as dmm_paths
-from ..contracts import (CAMERA_INSET_LABEL, CAMERA_LABEL, CAMERA_ZOOM_LABEL, MODEL_AUTO, MODEL_FAST, MODEL_LTX25,
+from ..contracts import (CAMERA_INSET_LABEL, CAMERA_INSET_SANTA_LABEL, CAMERA_LABEL, CAMERA_ZOOM_LABEL, MODEL_AUTO, MODEL_FAST, MODEL_LTX25,
                          MODEL_LTX_2B, MOVE_DRAW, MOVE_FILM, MOVE_MODEL, SRC_CAMERA, TIER_8GB_LITE, TIER_16GB,
                          TIER_24GB, TIERS, VIDEO_MODELS)
 
@@ -274,15 +274,16 @@ def _camera_films(rows: list, tier: str, size: tuple) -> dict:
     keeps none is left out. The wait is for the network, so they run together."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from .. import films
+    from .. import films, visitor
 
     def make(row):
         index, shot = row
         started, dst, job = time.perf_counter(), _clip_path(index, shot, tier), shot.get("drawing")
         if not job or shot.get("motion") != MOVE_MODEL:
             return None
+        through = visitor.through_the_sky(dict(job["santa"], turn=job["index"]), job["lat"], job["lon"], size, FPS) if job.get("santa") else None
         try:
-            film, label = films.camera_film(shot["camera"], job["now"], _zone(job["timezone"]), size, dst)
+            film, label = films.camera_film(shot["camera"], job["now"], _zone(job["timezone"]), size, dst, through)
         except Exception as exc:  # noqa: BLE001 - the live still is shown instead
             _LOG.info("[DMM video] %s: no camera film: %s", shot.get("shot_id"), dmm_paths.redact(str(exc)))
             return None
@@ -304,7 +305,8 @@ def _clip_without_model(index: int, shot, still: str, tier: str, size: tuple) ->
         return _clip_record(shot, dst, film["frames"], started, label, film)
     if motion == MOVE_MODEL and shot.get("source_kind") == SRC_CAMERA and job:
         day.town(job["lat"], job["lon"])         # saves the map, so the helpers do not all fetch it
-        label = label.replace(CAMERA_LABEL, CAMERA_INSET_LABEL, 1)
+        seen = job.get("santa") and job["santa"]["way"] != "street"
+        label = label.replace(CAMERA_LABEL, CAMERA_INSET_SANTA_LABEL if seen else CAMERA_INSET_LABEL, 1)
         job["count"] = round(INSET_S * FPS / HELD)
     elif motion == MOVE_DRAW:
         job["count"] = max(2, int(shot["frames"]) // HELD)

@@ -54,7 +54,7 @@ flights overhead. Reports run for about a minute.
 |---|---|
 | DMM Locate | Finds the place in a bundled offline table (GeoNames), or asks Open-Meteo's geocoder. Accepts `City`, `City, Country` or `lat, lon`. Turn on `random_place` for a surprise: any point on Earth, then the closest town. The node shows both; keep the same `seed` to go back. |
 | DMM Gather | Fetches every data lane at once with a hard deadline. A lane that fails is marked unavailable and left out of the script; the run never stops for it. |
-| DMM Scene Source | Picks shots: live cameras first (frames checked for dark, placeholder, stale and frozen), a NASA GIBS satellite wide shot, and otherwise a drawing of the real streets and buildings there, running through the last 24 hours of real sun and weather. |
+| DMM Scene Source | Picks shots: live cameras first (frames checked for dark, placeholder, stale and frozen), a NASA GIBS satellite wide shot, and otherwise a drawing of the real streets and buildings there, running through the last 24 hours of real sun and weather. `santa_mode` turns the report into a story (see "Santa mode"). |
 | DMM Script | Turns the data into short spoken facts in local units. The optional Qwen3.5-4B rewrite is kept only if every number survives it unchanged. |
 | DMM Voice (Kokoro) | Reads the script with one of 28 English Kokoro voices (ONNX, CPU or GPU). |
 | DMM Render | Turns each shot into a silent clip. Tiers: `16gb`, `24gb`, `8gb_lite`. `video_model` picks what moves the camera pictures; the default uses no AI (see "Video models"). |
@@ -87,7 +87,31 @@ Each shot says what it is, on screen, and these labels cannot be switched off:
   the ground is data: the rock is plain, because its layers are not known. Peaks
   read up to about 5% low, so the voice says "about".
 
+* In Santa mode every picture with the traveller in it says so: "traveller drawn in",
+  "traveller added" or "gold trail drawn in". The flight reads "Santa mode: a story drawn
+  on the real map, not a live view".
+
 Assembly refuses to write a report if any non-camera shot lacks its label.
+
+## Santa mode
+
+Set `santa_mode` in DMM Scene Source to `today` or `around 1900`. It is off by default
+and uses no AI. The report becomes a short story about the night the presents come:
+
+* Each country gets the gift-bringer it knows, travelling the way they do there: La Befana
+  on a broom in Italy, Sinterklaas on a white horse in the Netherlands, the Three Kings on
+  camels in Spain, Joulupukki behind reindeer that stay on the ground in Finland. Where DMM
+  knows of no local custom it says so and sends Santa Claus on a visit. `around 1900` uses
+  older customs in the places where DMM has them.
+* The traveller is a small 3D figure drawn into the real material: across a camera's
+  time-lapse at night, over the drawn town, and as a gold trail on the 10-minute satellite
+  film (the film with one picture a day has none).
+* The report ends with a flight of 20 to 45 seconds through the real streets, past mapped
+  buildings, with the forecast for that night. Roofs get their real shapes where
+  OpenStreetMap has them; chimneys and windows are drawn in.
+* A still of the last stop is saved next to the report as `<report>_postcard.jpg`.
+
+The customs are short summaries, and families and regions differ. Corrections are welcome.
 
 ## Optional models
 
@@ -154,6 +178,7 @@ keep them if you publish a report.
 | Cameras | Caltrans; City of Austin (public domain); Icelandic Road and Coastal Administration (CC BY 4.0); Fintraffic / digitraffic.fi (CC BY 4.0); LTA via data.gov.sg (Singapore Open Data Licence); Powered by TfL Open Data | as listed |
 | Globe outlines | Natural Earth (bundled) | public domain |
 | Streets, buildings, water | OpenStreetMap contributors, OpenMapTiles, via OpenFreeMap | ODbL, credit required |
+| Roof shapes (Santa mode only) | OpenStreetMap contributors, via the Overpass API | ODbL, credit required |
 | Heights of land and sea floor | Mapzen terrain tiles (AWS Open Data), from [these sources](https://github.com/tilezen/joerd/blob/master/docs/attribution.md) | credit required |
 | On-screen font | Noto Sans (bundled) | SIL Open Font License 1.1 |
 | Satellite | NASA GIBS / Worldview; GeoColor by CIRA / NOAA | public, credit requested |
@@ -175,8 +200,8 @@ license terms before commercial use.
   hosts, with at most 3 redirects, no private or link-local addresses, and a
   size cap.
 * Working files live in ComfyUI's user folder (`user/__data_media_machine`),
-  not in output/. A finished report and its manifest are the only things written
-  to output/, and they hold no absolute paths or user names.
+  not in output/. A finished report, its manifest and the postcard of Santa mode are the
+  only things written to output/, and they hold no absolute paths or user names.
 * DMM starts only ffmpeg and copies of ComfyUI's own Python that draw pictures
   (`dmm/draw_worker.py`), always with an argument list and no shell.
 * The Registry scanner model (`scripts/dmm_registry_scan_oracle.py`) reports 0

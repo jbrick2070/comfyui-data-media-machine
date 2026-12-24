@@ -35,7 +35,10 @@ SATELLITE_LABEL = "Satellite view, NASA GIBS"
 #: The same for a day drawn hour by hour, with and without a map of the place.
 DAY_MAP_LABEL = "24 hours drawn from map, sun and weather data, not a live view"
 DAY_SKY_LABEL = "24 hours drawn from sun and weather data, not a live view"
-SYNTHETIC_LABELS = (SYNTHETIC_LABEL, DAY_MAP_LABEL, DAY_SKY_LABEL)
+#: The same with the traveller of Santa mode in it.
+DAY_MAP_SANTA_LABEL = "24 hours drawn from map, sun and weather data, traveller added, not a live view"
+DAY_SKY_SANTA_LABEL = "24 hours drawn from sun and weather data, traveller added, not a live view"
+SYNTHETIC_LABELS = (SYNTHETIC_LABEL, DAY_MAP_LABEL, DAY_SKY_LABEL, DAY_MAP_SANTA_LABEL, DAY_SKY_SANTA_LABEL)
 #: Starts the label of every camera shot: the picture is real, its movement is not.
 CAMERA_LABEL = "Live camera still, motion generated:"
 #: The same for a camera shot that is only zoomed: nothing in it was generated.
@@ -44,17 +47,32 @@ CAMERA_ZOOM_LABEL = "Live camera still, slow zoom:"
 CAMERA_FILM_LABEL = "Real camera pictures, time-lapse:"
 #: One live still, whole and unmoved, over the drawn town.
 CAMERA_INSET_LABEL = "Live camera still on a drawn map:"
-CAMERA_LABELS = (CAMERA_LABEL, CAMERA_ZOOM_LABEL, CAMERA_FILM_LABEL, CAMERA_INSET_LABEL)
+#: Both again, with the traveller of Santa mode drawn into the picture.
+CAMERA_FILM_SANTA_LABEL = "Real camera pictures, traveller drawn in:"
+CAMERA_INSET_SANTA_LABEL = "Live camera still on a drawn map, traveller drawn in:"
+CAMERA_LABELS = (CAMERA_LABEL, CAMERA_ZOOM_LABEL, CAMERA_FILM_LABEL, CAMERA_INSET_LABEL, CAMERA_FILM_SANTA_LABEL,
+                 CAMERA_INSET_SANTA_LABEL)
 MAP_LABEL = "Animated map drawn from open data, not a live view"
 #: The same for the ground cut open.
 SLICE_LABEL = "Slice through the ground, drawn from height data, not a live view"
-MAP_LABELS = (MAP_LABEL, SLICE_LABEL)
+#: The flight of Santa mode, over the map or, where there is none, over open water.
+SANTA_LABEL = "Santa mode: a story drawn on the real map, not a live view"
+SANTA_SKY_LABEL = "Santa mode: a story drawn from sun and weather data, not a live view"
+MAP_LABELS = (MAP_LABEL, SLICE_LABEL, SANTA_LABEL, SANTA_SKY_LABEL)
+#: Ends the label of a satellite film with the traveller's trail on it.
+TRAIL_NOTE = ", gold trail drawn in"
 
 # ---- what moves the picture ----
 MOVE_MODEL = "model"  # the video model animates the still
 MOVE_FILM = "film"    # real pictures of one view, played in order
 MOVE_DRAW = "draw"    # a drawing in which the day passes
 MOVE_ZOOM = "zoom"    # a plain camera move over the still, when nothing else is possible
+
+# ---- Santa mode ----
+SANTA_OFF = "off"
+SANTA_NOW = "today"
+SANTA_OLD = "around 1900"
+SANTA_MODES = (SANTA_OFF, SANTA_NOW, SANTA_OLD)
 
 # ---- VRAM tiers ----
 TIER_16GB = "16gb"
@@ -97,6 +115,7 @@ class Bundle(TypedDict):
     lanes: dict[str, Lane]
     credits: list[str]   # on-screen credits owed (e.g. "Flight data: adsb.fi")
     created_at: float
+    santa: dict          # Santa mode only: dmm.santa.plan's answer, else absent
 
 
 class Shot(TypedDict):

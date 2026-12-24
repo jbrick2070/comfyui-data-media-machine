@@ -112,12 +112,8 @@ def _ground_line(g: dict) -> str:
     return f"Within {reach} kilometres, the land climbs from about {bottom:,} to about {top:,} metres above sea level."
 
 
-def distill(bundle: Bundle, now: float, shots: list | None = None, seed: int = 0) -> list[str]:
-    loc = bundle["location"]
-    unit_t, unit_v = _units(loc.get("country", ""))
-    local = _local_now(bundle, now)
-    facts: list[str] = []
-
+def place_line(bundle: Bundle, now: float) -> str:
+    loc, local = bundle["location"], _local_now(bundle, now)
     if loc.get("source") == "coordinates" and not loc.get("country"):
         where = (f"the open ocean, {abs(loc['lat']):.1f} degrees {'north' if loc['lat'] >= 0 else 'south'}, "
                  f"{abs(loc['lon']):.1f} degrees {'east' if loc['lon'] >= 0 else 'west'}")
@@ -125,26 +121,73 @@ def distill(bundle: Bundle, now: float, shots: list | None = None, seed: int = 0
         where = loc["name"]
     else:
         where = f"{loc['name']}, {geo.country_name(loc['country'])}"
-    facts.append(f"This is {where}. It is {local.strftime('%A, %B')} {local.day}, {_clock(local)} local time.")
+    return f"This is {where}. It is {local.strftime('%A, %B')} {local.day}, {_clock(local)} local time."
 
+
+def weather_lines(bundle: Bundle, brief: bool = False) -> list[str]:
+    """The weather now; ``brief`` keeps to the temperature and the sky."""
+    unit_t, unit_v = _units(bundle["location"].get("country", ""))
     w = _lane(bundle, "weather")
     weather = (w or {}).get("data") or {}
-    if w and weather.get("temp_c") is not None:
-        old = " in the latest report" if w["status"] == STALE else ""
-        cond = weather.get("condition") or "quiet"
-        line = f"It is {_temp(weather['temp_c'], unit_t)} and {SPOKEN_CONDITION.get(cond, cond)}{old}"
-        if weather.get("feels_c") is not None and abs(weather["feels_c"] - weather["temp_c"]) >= 3:
-            line += f", feeling like {_temp(weather['feels_c'], unit_t)}"
-        facts.append(line + ".")
-        if weather.get("wind_kmh") is not None and weather["wind_kmh"] >= 5:
-            d = weather.get("wind_dir_deg")
-            frm = f" from the {COMPASS[int((d % 360) / 45 + 0.5) % 8]}" if isinstance(d, (int, float)) else ""
-            gust = ""
-            if weather.get("gust_kmh") and weather["gust_kmh"] >= weather["wind_kmh"] + 15:
-                gust = f", gusting to {_speed(weather['gust_kmh'], unit_v)}"
-            facts.append(f"Wind{frm} at {_speed(weather['wind_kmh'], unit_v)}{gust}.")
-        if weather.get("humidity_pct") is not None:
-            facts.append(f"Humidity is {round(weather['humidity_pct'])}%.")
+    if not w or weather.get("temp_c") is None:
+        return []
+    old = " in the latest report" if w["status"] == STALE else ""
+    cond = weather.get("condition") or "quiet"
+    line = f"It is {_temp(weather['temp_c'], unit_t)} and {SPOKEN_CONDITION.get(cond, cond)}{old}"
+    if brief:
+        return [line + "."]
+    if weather.get("feels_c") is not None and abs(weather["feels_c"] - weather["temp_c"]) >= 3:
+        line += f", feeling like {_temp(weather['feels_c'], unit_t)}"
+    facts = [line + "."]
+    if weather.get("wind_kmh") is not None and weather["wind_kmh"] >= 5:
+        d = weather.get("wind_dir_deg")
+        frm = f" from the {COMPASS[int((d % 360) / 45 + 0.5) % 8]}" if isinstance(d, (int, float)) else ""
+        gust = ""
+        if weather.get("gust_kmh") and weather["gust_kmh"] >= weather["wind_kmh"] + 15:
+            gust = f", gusting to {_speed(weather['gust_kmh'], unit_v)}"
+        facts.append(f"Wind{frm} at {_speed(weather['wind_kmh'], unit_v)}{gust}.")
+    if weather.get("humidity_pct") is not None:
+        facts.append(f"Humidity is {round(weather['humidity_pct'])}%.")
+    return facts
+
+
+def alert_lines(bundle: Bundle, far_ones: bool = True) -> list[str]:
+    """Warnings; without ``far_ones`` a green alert more than 300 km away is left out."""
+    facts = []
+    al = _lane(bundle, "alerts")
+    if al and al["data"].get("count"):
+        first = al["data"]["alerts"][0]
+        n = al["data"]["count"]
+        facts.append(f"{n} weather alert{'s are' if n != 1 else ' is'} active, including a {first['event'].lower()}.")
+    hz = _lane(bundle, "hazards")
+    if hz and hz["data"].get("count"):
+        e = hz["data"]["events"][0]
+        if far_ones or e["alert"].lower() != "green" or e["distance_km"] <= 300:
+            facts.append(f"GDACS lists a {e['alert'].lower()} alert {e['type']}, {e['distance_km']} kilometres away.")
+    return facts
+
+
+def picture_lines(shots: list) -> list[str]:
+    """Where the pictures come from."""
+    if any(s["source_kind"] == SRC_CAMERA for s in shots):
+        facts = ["The street pictures come from public cameras nearby."]
+    elif any(s["source_kind"] == SRC_SYNTHETIC and s.get("motion") == MOVE_DRAW for s in shots):
+        facts = ["There is no live camera nearby, so the last 24 hours are drawn from the data."]
+    else:
+        facts = ["There is no live camera nearby, so the pictures are drawn from the data."]
+    film = next((s["film"] for s in shots if s["source_kind"] == SRC_SATELLITE and s.get("motion") == MOVE_FILM), None)
+    if film:
+        facts.append("From above, satellite pictures show the last "
+                     + (f"{len(film['times'])} days." if film["clock"] == "day" else "24 hours."))
+    return facts
+
+
+def distill(bundle: Bundle, now: float, shots: list | None = None, seed: int = 0) -> list[str]:
+    loc = bundle["location"]
+    unit_t, unit_v = _units(loc.get("country", ""))
+    local = _local_now(bundle, now)
+    facts = [place_line(bundle, now), *weather_lines(bundle)]
+    weather = (_lane(bundle, "weather") or {}).get("data") or {}
 
     h = _lane(bundle, "hours")
     past = [c for t, c in zip((h or {}).get("data", {}).get("time") or [], (h or {}).get("data", {}).get("temp_c") or [])
@@ -181,16 +224,7 @@ def distill(bundle: Bundle, now: float, shots: list | None = None, seed: int = 0
         else:
             facts.append(f"No earthquakes of magnitude 2.5 or more within {qd.get('radius_km', 0)} kilometres this week.")
 
-    al = _lane(bundle, "alerts")
-    if al and al["data"].get("count"):
-        first = al["data"]["alerts"][0]
-        n = al["data"]["count"]
-        facts.append(f"{n} weather alert{'s are' if n != 1 else ' is'} active, including a {first['event'].lower()}.")
-
-    hz = _lane(bundle, "hazards")
-    if hz and hz["data"].get("count"):
-        e = hz["data"]["events"][0]
-        facts.append(f"GDACS lists a {e['alert'].lower()} alert {e['type']}, {e['distance_km']} kilometres away.")
+    facts += alert_lines(bundle)
 
     fl = _lane(bundle, "flights")
     if fl and fl["data"].get("count"):
@@ -217,16 +251,7 @@ def distill(bundle: Bundle, now: float, shots: list | None = None, seed: int = 0
             golden = name == "sunset" and mins <= 60
 
     if shots is not None:
-        if any(s["source_kind"] == SRC_CAMERA for s in shots):
-            facts.append("The street pictures come from public cameras nearby.")
-        elif any(s["source_kind"] == SRC_SYNTHETIC and s.get("motion") == MOVE_DRAW for s in shots):
-            facts.append("There is no live camera nearby, so the last 24 hours are drawn from the data.")
-        else:
-            facts.append("There is no live camera nearby, so the pictures are drawn from the data.")
-        film = next((s["film"] for s in shots if s["source_kind"] == SRC_SATELLITE and s.get("motion") == MOVE_FILM), None)
-        if film:
-            facts.append("From above, satellite pictures show the last "
-                         + (f"{len(film['times'])} days." if film["clock"] == "day" else "24 hours."))
+        facts += picture_lines(shots)
 
     g = _lane(bundle, "ground")        # near the end, when the ground is cut open on screen
     if g and (line := _ground_line(g["data"])):

@@ -108,10 +108,12 @@ class OpenMeteoHours(Provider):
     FIELDS = {"temp_c": "temperature_2m", "humidity_pct": "relative_humidity_2m", "code": "weather_code",
               "cloud_pct": "cloud_cover", "wind_kmh": "wind_speed_10m"}
 
+    ahead = 2        # hours of forecast
+
     def url(self, loc: Location) -> str:
         return "https://api.open-meteo.com/v1/forecast?" + _q({
             "latitude": _r4(loc["lat"]), "longitude": _r4(loc["lon"]), "hourly": ",".join(self.FIELDS.values()),
-            "past_hours": 30, "forecast_hours": 2, "timezone": "GMT", "timeformat": "unixtime"})
+            "past_hours": 30, "forecast_hours": self.ahead, "timezone": "GMT", "timeformat": "unixtime"})
 
     def fetch(self, loc: Location) -> Lane:
         h = (self.get_json(self.url(loc)) or {}).get("hourly") or {}

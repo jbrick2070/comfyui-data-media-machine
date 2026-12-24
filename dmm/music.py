@@ -27,7 +27,32 @@ def plan(weather: dict) -> dict:
     return {"minor": minor, "root": root, "bpm": bpm}
 
 
-def render(seconds: float, weather: dict, seed: int = 0) -> np.ndarray:
+def _bells(out: np.ndarray, seconds: float, p: dict, progression: list, bar: float) -> None:
+    """Santa mode: a celesta tune over the chords and sleigh bells on the beat, both quiet."""
+    rng = np.random.default_rng(12)
+    n, beat = len(out), bar / 4
+    shake = np.arange(int(0.16 * SR)) / SR
+    jingles = [sum(np.sin(2 * np.pi * f * (1 + rng.uniform(-0.01, 0.01)) * shake + rng.uniform(0, 6)) for f in (5230, 6170, 7440, 8620))
+               * np.exp(-shake * 34) * np.minimum(1, shake * 900) for _ in range(5)]
+    note = np.arange(int(1.5 * SR)) / SR
+    for i, start in enumerate(np.arange(0, seconds, beat / 2)):
+        a = int(start * SR)
+        if i % 2 == 0 or i % 8 == 7:
+            ring = jingles[i % 5][:n - a] * (0.011 if i % 4 == 0 else 0.007)
+            out[a:a + len(ring), 0] += ring * 0.55
+            out[a:a + len(ring), 1] += ring * 0.75
+        step = (0, None, 1, 2, None, 1, 3, None)[i % 8]
+        if step is None:
+            continue
+        chord = progression[int(start // bar) % 4]
+        f = _hz(p["root"] + 24 + (chord[step % 3] + (12 if step == 3 else 0)))
+        tone = (np.sin(2 * np.pi * f * note) + 0.35 * np.sin(2 * np.pi * 4 * f * note) * np.exp(-note * 9)) * np.exp(-note * 3.4)
+        tone = tone[:n - a] * 0.030
+        out[a:a + len(tone), 0] += tone * 0.6
+        out[a:a + len(tone), 1] += tone * 0.4
+
+
+def render(seconds: float, weather: dict, seed: int = 0, bells: bool = False) -> np.ndarray:
     """Stereo float32 [samples, 2] at 48 kHz, peak about -12 dBFS."""
     p = plan(weather)
     rng = np.random.default_rng(seed)
@@ -62,6 +87,8 @@ def render(seconds: float, weather: dict, seed: int = 0) -> np.ndarray:
         pan = rng.uniform(0.3, 0.7)
         out[a:b, 0] += tone * (1 - pan)
         out[a:b, 1] += tone * pan
+    if bells:
+        _bells(out, seconds, p, progression, bar)
     fade = int(min(2.0, seconds / 4) * SR)
     if fade:
         ramp = np.linspace(0, 1, fade)
@@ -71,7 +98,7 @@ def render(seconds: float, weather: dict, seed: int = 0) -> np.ndarray:
     return (out / peak * 0.25).astype(np.float32)
 
 
-def write_bed(seconds: float, weather: dict, seed: int = 0) -> str:
+def write_bed(seconds: float, weather: dict, seed: int = 0, bells: bool = False) -> str:
     """Render and save under the state dir; returns the relative path."""
     import hashlib
     import json
@@ -79,7 +106,7 @@ def write_bed(seconds: float, weather: dict, seed: int = 0) -> str:
     from . import paths
     from .voice.wav import write_float_wav
 
-    digest = hashlib.sha256(json.dumps([seconds, seed, plan(weather)], sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    digest = hashlib.sha256(json.dumps([seconds, seed, plan(weather), *([True] if bells else [])], sort_keys=True).encode("utf-8")).hexdigest()[:12]
     out = paths.sub_dir("assemble", "music") / f"bed_{digest}.wav"
-    write_float_wav(out, render(seconds, weather, seed), SR)
+    write_float_wav(out, render(seconds, weather, seed, bells), SR)
     return paths.to_rel(out)

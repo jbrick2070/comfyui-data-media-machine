@@ -51,7 +51,7 @@ def graph(tier: str, place: str = "Los Angeles, US", seed: int = 0, video_model:
                             "random_place": False, "seed": 0}),
         (2, "DMM_Gather", {"location": (1, 0), "deadline_s": 30, "include_flights": True}),
         (3, "DMM_SceneSource", {"bundle": (2, 0), "shots": s["shots"], "use_cameras": True,
-                                "use_satellite": True, "seed": seed, "use_map": True}),
+                                "use_satellite": True, "seed": seed, "use_map": True, "santa_mode": "off"}),
         (4, "DMM_Script", {"bundle": (3, 1), "style": "calm documentary",
                            "llm_rewrite": s["llm_rewrite"], "seed": seed, "shots": (3, 0)}),
         (5, "DMM_Render", {"shots": (3, 0), "tier": tier, "seed": seed, "video_model": video_model}),

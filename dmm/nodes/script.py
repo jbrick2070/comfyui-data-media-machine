@@ -36,7 +36,13 @@ class DMMScript:
         from ..llm.rewrite import rewrite_narration, template_narration
         from ..record import write_stage
 
-        facts = distill(bundle, bundle.get("created_at") or time.time(), shots=shots, seed=int(seed))
+        now = bundle.get("created_at") or time.time()
+        if bundle.get("santa"):
+            from ..santa import story
+
+            facts, llm_rewrite = story(bundle, now, shots, int(seed)), False      # a story is told as it was written
+        else:
+            facts = distill(bundle, now, shots=shots, seed=int(seed))
         numbers = build_script(facts, "", False)["numbers"]
         from ..stagelog import stage
 

@@ -136,6 +136,19 @@ def _ending(bundle: dict, now: float, missing: float, size: tuple, fps: float) -
     return clips, owed
 
 
+def _reveal(run_id: str, voice: dict) -> float | None:
+    """The second of the narration at which the last present is opened."""
+    from .. import record
+    from ..santa import REVEAL
+
+    try:
+        text = record.read_stage(run_id, "script")["narration"]
+    except (OSError, ValueError, KeyError):
+        return None
+    at = text.find(REVEAL)
+    return float(voice.get("seconds", 0)) * at / len(text) if at > 0 else None
+
+
 def _with_map_clips(clips: list, voice: dict, bundle: dict | None, opener: bool, fill: bool) -> tuple[list, dict | None]:
     """Add the shared globe opener, and the ending when the narration is longer
     than the picture. Returns new clips and a bundle with their credits."""
@@ -154,16 +167,43 @@ def _with_map_clips(clips: list, voice: dict, bundle: dict | None, opener: bool,
         clip, owed = globe.render_opener(loc, now, size, fps, run_id)
         out.insert(0, clip)
         credits += [c for c in owed if c not in credits]
-    if fill:
+    if fill or bundle.get("santa"):
         shown = sum(float(c.get("frames", 0)) / float(c.get("fps") or fps) for c in out) - CROSSFADE_S * (len(out) - 1)
         missing = float(voice.get("seconds", 0)) - shown
-        if missing > 1.0:
+        if bundle.get("santa"):              # the flight is the end of the story, so it always comes
+            from .. import flight
+
+            reveal = _reveal(run_id, voice)
+            clip, owed = flight.render_flight(bundle, now, missing + CROSSFADE_S + 0.8, size, fps,
+                                              None if reveal is None else reveal - (shown - CROSSFADE_S))
+            out.append(clip)
+            credits += [c for c in owed if c not in credits]
+        elif missing > 1.0:
             more, owed = _ending(bundle, now, missing, size, fps)
             out += more
             for credit in owed:
                 if credit not in credits:
                     credits.append(credit)
     return out, dict(bundle, credits=credits)
+
+
+def _postcard(clip: dict, report: str, credits: list) -> None:
+    """A still of the stop next to the report, with its label and the credits it owes."""
+    from PIL import Image
+
+    from .. import paths
+    from ..assemble.mux import _ffmpeg, _run
+    from ..hud import overlay_image
+
+    out = (paths.output_dir() / report).with_name((paths.output_dir() / report).stem + "_postcard.jpg")
+    still = paths.sub_dir("clips_hud") / (out.stem + ".png")
+    end = clip["frames"] / float(clip["fps"]) - clip["credits_s"] - 1.0
+    _run([_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-ss", "%.2f" % max(0.0, min(clip["postcard_s"], end)),
+          "-i", str(paths.from_rel(clip["mp4_path"])), "-frames:v", "1", str(still)], "saving the postcard")
+    owed = " \u00b7 ".join(c for c in credits if c.startswith(("Place names", "Weather:", "Elevation", "Map")))
+    with Image.open(still) as src:
+        img = src.convert("RGBA")
+    Image.alpha_composite(img, overlay_image(img.size, "", credits=owed)).convert("RGB").save(out, quality=92)
 
 
 class DMMAssemble:
@@ -222,8 +262,10 @@ class DMMAssemble:
 
                 weather = ((bundle or {}).get("lanes", {}).get("weather") or {}).get("data") or {}
                 total = sum(float(c.get("frames", 0)) / float(c.get("fps") or 24) for c in burned)
-                music_wav = write_bed(max(total, float(voice.get("seconds", 0))) + 2.0, weather)
+                music_wav = write_bed(max(total, float(voice.get("seconds", 0))) + 2.0, weather, bells=bool((bundle or {}).get("santa")))
             rel = mux_report(burned, voice, music_wav, filename)
+            if (bundle or {}).get("santa"):
+                _postcard(burned[-1], rel, bundle.get("credits", []))
         if run_id:
             from ..record import write_stage
 

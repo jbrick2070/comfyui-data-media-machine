@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+* Santa mode, off unless you switch it on in DMM Scene Source: the gift-bringer of the
+  country travels through the real pictures and the real streets of the place, drawn in and
+  labelled. La Befana, Sinterklaas, the Three Kings, Ded Moroz, the Yule Lads and others;
+  `around 1900` uses older customs where DMM has them. No AI. The report ends with a flight
+  past the mapped buildings and saves a postcard next to it. Roof shapes come from a new
+  source, the Overpass API; it is only asked in this mode, and the roofs stay flat when it
+  does not answer. Graphs saved before this still load.
 * Beneath your feet: a report now ends on the ground under the place, cut open.
   The cut comes in from the edge of an 80 km block and turns below the place, so
   hills and the drop to the sea floor show at a glance. One spoken sentence gives

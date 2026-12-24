@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import time
 
-from ..contracts import T_BUNDLE, T_LOCATION, T_SHOTS
+from ..contracts import SANTA_MODES, SANTA_OFF, T_BUNDLE, T_LOCATION, T_SHOTS
 
 CATEGORY = "DataMediaMachine"
 log = logging.getLogger("dmm.locate")
@@ -119,6 +119,28 @@ class DMMGather:
         return (bundle, summary(bundle))
 
 
+def _with_santa(bundle: dict, mode: str, use_map: bool) -> dict:
+    """A copy of the bundle with tonight's traveller in it, and the weather forecast for the night."""
+    from .. import santa
+    from ..contracts import LIVE
+    from ..providers import base
+    from ..providers.feeds import OpenMeteoHours
+
+    feed = OpenMeteoHours()
+    feed.ahead = 26
+    lanes = dict(bundle["lanes"])
+    try:
+        lane = feed.fetch(bundle["location"])
+        if lane["status"] == LIVE:
+            lanes["hours"] = lane
+    except Exception as exc:  # noqa: BLE001 -- the weather of right now will do
+        log.info("[DMM.santa] no forecast for tonight: %s", exc)
+    out = dict(bundle, lanes=lanes)
+    out["santa"] = santa.plan(out, mode, bundle.get("created_at") or base.now(), use_map)
+    log.info("[DMM.santa] %s, %s, %s", out["santa"]["who"], out["santa"]["team"], mode)
+    return out
+
+
 class DMMSceneSource:
     """Pick the picture for each shot: live camera, satellite, or a labelled
     scene drawn from data. The synthetic label cannot be turned off."""
@@ -141,23 +163,33 @@ class DMMSceneSource:
                 "seed": ("INT", {"default": 0, "min": 0, "max": 2**31 - 1}),
                 "use_map": ("BOOLEAN", {"default": True, "tooltip":
                             "Draw the real streets and buildings (OpenStreetMap) when there is no camera"}),
-            }
+            },
+            # Optional and last, so graphs saved before Santa mode still load.
+            "optional": {
+                "santa_mode": (list(SANTA_MODES), {"default": SANTA_OFF, "tooltip":
+                               "Tells the report as a story: the gift-bringer of that country travels through the real "
+                               "streets at night, drawn in and labelled. around 1900 uses the older customs where "
+                               "they are known."}),
+            },
         }
 
     @classmethod
     def IS_CHANGED(cls, **_kwargs):
         return time.time()  # camera frames change every minute
 
-    def run(self, bundle, shots, use_cameras, use_satellite, seed, use_map=True):
+    def run(self, bundle, shots, use_cameras, use_satellite, seed, use_map=True, santa_mode=SANTA_OFF):
         from ..record import write_stage
         from ..scene import choose_scenes
 
+        if santa_mode != SANTA_OFF:
+            bundle = _with_santa(bundle, santa_mode, bool(use_map))
         shot_list, credits, notes = choose_scenes(bundle, n_shots=int(shots), use_cameras=bool(use_cameras),
                                                   use_satellite=bool(use_satellite), seed=int(seed), use_map=bool(use_map))
         out = dict(bundle)
         out["credits"] = list(bundle.get("credits", [])) + [c for c in credits if c not in bundle.get("credits", [])]
         if bundle.get("run_id"):
-            write_stage(bundle["run_id"], "scenes", {"shots": shot_list, "credits": out["credits"], "notes": notes})
+            record = {"shots": shot_list, "credits": out["credits"], "notes": notes}
+            write_stage(bundle["run_id"], "scenes", dict(record, santa=bundle["santa"]) if bundle.get("santa") else record)
         lines = [f"{s['shot_id']} {s['role']:6} {s['source_kind']:9} {s['label']}" for s in shot_list]
         lines += [f"note: {n}" for n in notes]
         return (shot_list, out, "\n".join(lines))

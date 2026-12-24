@@ -42,12 +42,15 @@ class MapUnavailable(RuntimeError):
 
 
 # ---------------- fetching ----------------
-def _cached(url: str, hosts: tuple[str, ...], max_age_s: float, max_bytes: int = MAX_TILE_BYTES) -> bytes:
+def _cached(url: str, hosts: tuple[str, ...], max_age_s: float, max_bytes: int = MAX_TILE_BYTES, timeout: float = 20,
+            ask: bool = True) -> bytes:
     path = paths.sub_dir("cache", "map") / (hashlib.sha256(url.encode("utf-8")).hexdigest()[:32] + ".bin")
     if path.is_file() and time.time() - path.stat().st_mtime < max_age_s:
         return path.read_bytes()
+    if not ask:
+        raise MapUnavailable("not kept from an earlier request")
     try:
-        body = net.fetch(url, allowed_hosts=hosts, timeout=20, max_bytes=max_bytes).body
+        body = net.fetch(url, allowed_hosts=hosts, timeout=timeout, max_bytes=max_bytes).body
     except net.FetchError as exc:
         if path.is_file():   # an old copy of a map beats no map
             return path.read_bytes()

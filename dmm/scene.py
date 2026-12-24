@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import io
 from datetime import datetime
+from functools import partial
 
 from . import camera_health, day, films, net, paths, place_scene, synthetic_still
 from .contracts import (CAMERA_LABEL, LIVE, MOVE_DRAW, MOVE_FILM, MOVE_MODEL, MOVE_ZOOM, SATELLITE_LABEL, SRC_CAMERA,
@@ -144,12 +145,12 @@ def _satellite(bundle: Bundle, notes: list[str]):
     return None
 
 
-def _satellite_film(bundle: Bundle, notes: list[str]) -> tuple[dict, str, object] | None:
+def _satellite_film(bundle: Bundle, notes: list[str], trail=None) -> tuple[dict, str, object] | None:
     """The wide shot as a film: 24 hours where NASA has 10-minute pictures, else
     one picture a day."""
     run_id = bundle.get("run_id", "")
     folder = paths.sub_dir("runs", run_id, "films") if run_id else paths.sub_dir("films")
-    for make in (films.satellite_day, films.satellite_days):
+    for make in (partial(films.satellite_day, trail=trail), films.satellite_days):
         try:
             return make(bundle["location"], base.now(), (STILL_W, STILL_H), folder / "satellite.mp4")
         except films.NoFilm as exc:
@@ -164,6 +165,18 @@ def _share_the_day(drawn: list[Shot], job: dict) -> None:
                                part=[k / len(drawn), (k + 1) / len(drawn)])
         shot["frames"] = 2 * max(50, round(day.DAY_PICTURES / len(drawn)))
         shot["motion"], shot["label"] = MOVE_DRAW, day.LABELS[job["kind"]]
+        if job.get("santa"):
+            from . import visitor
+            whole = dict(shot["drawing"], count=int(shot["frames"]) // 2, size=[STILL_W, STILL_H])
+            if visitor.over_town(whole, day.times(whole), 25 / 2):
+                shot["label"] = day.SANTA_LABELS[job["kind"]]
+            else:                                # no night in this part of the day
+                shot["drawing"].pop("santa")
+
+
+def _figure(santa: dict) -> dict:
+    """What a drawing needs to know about Santa mode's traveller."""
+    return {name: santa[name] for name in ("team", "look", "way")}
 
 
 def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, use_satellite: bool = True,
@@ -180,7 +193,11 @@ def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, us
     now = base.now()
     lane = bundle["lanes"].get("hours") or {}
     hours = lane.get("data") if lane.get("status") == LIVE else None
-    film = _satellite_film(bundle, notes) if use_satellite and "wide" in roles else None
+    santa, trail = bundle.get("santa"), None
+    if santa:
+        from . import visitor
+        trail = visitor.trail(loc, santa["comes_from"])
+    film = _satellite_film(bundle, notes, trail) if use_satellite and "wide" in roles else None
     satellite = film[2] if film else _satellite(bundle, notes) if use_satellite and "wide" in roles else None
     # With no satellite picture (cloud, polar night), a camera takes the wide shot too.
     wanted = sum(1 for r in roles if r != "wide" or satellite is None)
@@ -212,6 +229,8 @@ def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, us
             prompt, motion = motion_prompt(role, weather, tod, prov.drives_on_left), MOVE_MODEL
             drawing = {"kind": "inset", "lat": loc["lat"], "lon": loc["lon"], "weather": weather, "marine": marine,
                        "now": now, "seed": seed, "index": i, "timezone": loc.get("timezone") or "UTC"}
+            if santa:
+                drawing["santa"] = _figure(santa)
             credit = prov.credit_on(_local_time(loc, base.now()).strftime("%Y-%m-%d"))
             if credit and credit not in credits:
                 credits.append(credit)
@@ -239,8 +258,9 @@ def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, us
                           motion=motion, film=film[0] if motion == MOVE_FILM else {}, drawing=drawing))
     drawn = [s for s in shots if s["source_kind"] == SRC_SYNTHETIC]
     if drawn and day.covers(hours, now - day.DAY_S, now):
-        _share_the_day(drawn, {"kind": "town_day" if place is not None else "sky_day", "lat": loc["lat"], "lon": loc["lon"],
-                               "hours": hours, "marine": marine, "start": now - day.DAY_S, "end": now, "seed": seed})
+        job = {"kind": "town_day" if place is not None else "sky_day", "lat": loc["lat"], "lon": loc["lon"],
+               "hours": hours, "marine": marine, "start": now - day.DAY_S, "end": now, "seed": seed}
+        _share_the_day(drawn, dict(job, santa=_figure(santa)) if santa else job)
     validate_shots(shots)
     return shots, credits, notes
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field
+from functools import cached_property
 
 from . import maptiles, synthetic_still
 from .maptiles import DEFAULT_HEIGHT_M, MapUnavailable
@@ -46,6 +47,19 @@ class Building:
     colour: tuple | None
     mapped_height: bool
     centre: tuple[float, float]
+    # Known only where dmm.roofs asked for them:
+    eaves: float | None = None       # where the walls end under a sloping roof
+    roof: list = field(default_factory=list)      # its sides, (k, 3) metres each
+    roof_colour: tuple | None = None
+
+    @cached_property
+    def box(self) -> tuple[float, float, float, float]:
+        """West, south, east and north end."""
+        return (*self.xy.min(axis=0).tolist(), *self.xy.max(axis=0).tolist())
+
+    @property
+    def walls(self) -> float:
+        return self.height if self.eaves is None else self.eaves
 
 
 @dataclass
@@ -167,6 +181,7 @@ class View:
     """Where the drawing is seen from: metres east/north/up of the place."""
     eye: tuple[float, float, float]
     target: tuple[float, float, float]
+    sky: float = 0.27       # at least this share of the picture lies above the horizon
 
 
 def _anchor(place: Place, rank: int = 0) -> tuple[float, float, float]:
@@ -242,13 +257,13 @@ class _Lens:
         self.basis = np.stack([right, np.cross(right, self.fwd), self.fwd])
         self.f = W * 0.82
         slope = self.f * self.fwd[2] / math.hypot(self.fwd[0], self.fwd[1])
-        self.horizon = max(H * 0.27, H * 0.5 + slope)
+        self.horizon = max(H * view.sky, H * 0.5 + slope)
         self.cx, self.cy = W / 2, self.horizon - slope
 
-    def spot(self, x: float, y: float, z: float) -> tuple[float, float, float] | None:
-        """Pixel and distance of a point, or None behind the camera."""
+    def spot(self, x: float, y: float, z: float, near: float = 30.0) -> tuple[float, float, float] | None:
+        """Pixel and distance of a point, or None behind the camera or closer than ``near``."""
         c = self.basis @ (x - self.eye[0], y - self.eye[1], z - self.eye[2])
-        if c[2] < 30:
+        if c[2] < near:
             return None
         return self.cx + self.f * c[0] / c[2], self.cy - self.f * c[1] / c[2], float(c[2])
 
@@ -308,11 +323,132 @@ def _dashed(draw, p, q, fill, width, dash):
                    (p[0] + (q[0] - p[0]) * b, p[1] + (q[1] - p[1]) * b)], fill=fill, width=width)
 
 
+def _hides(b: Building, eye, spots) -> bool:
+    """Whether a building stands between the eye and any of the ``spots``."""
+    import numpy as np
+
+    a, e = b.xy, np.roll(b.xy, -1, axis=0)
+    for spot in spots:
+        run = np.asarray(spot[:2], float) - eye[:2]
+        side = e - a
+        cross = run[0] * side[:, 1] - run[1] * side[:, 0]
+        safe = np.where(np.abs(cross) < 1e-9, 1e-9, cross)
+        off = a - eye[:2]
+        along = (off[:, 0] * side[:, 1] - off[:, 1] * side[:, 0]) / safe        # share of the way to the spot
+        on = (off[:, 0] * run[1] - off[:, 1] * run[0]) / safe
+        met = (np.abs(cross) > 1e-9) & (along > 0) & (along < 1) & (on >= 0) & (on <= 1)
+        level = eye[2] + (spot[2] - eye[2]) * along[met]
+        if (level < b.height).any() and (level > b.base).any():
+            return True
+    return False
+
+
+def _slopes(d, b: Building, colour, eye, cam, project, shade, sun_dir, edge, line) -> None:
+    """The sides of a sloping roof, the far ones first."""
+    import numpy as np
+
+    rows = []
+    for face in b.roof:
+        up = np.cross(face[1] - face[0], face[2] - face[0])
+        long = float(np.linalg.norm(up))
+        if long < 1e-6:
+            continue
+        up /= long
+        middle = face.mean(axis=0)
+        if float(up @ (eye - middle)) > 0:
+            rows.append((-math.dist(middle, eye), up, face))
+    for gap, up, face in sorted(rows, key=lambda row: row[0]):
+        side = max(0.0, float(up[:2] @ sun_dir)) if sun_dir is not None else 0.5 + 0.5 * float(up[0])
+        p = project(cam(face[:, :2], face[:, 2]))
+        if p:
+            d.polygon(p, fill=shade(colour, 0.66 + 0.22 * float(up[2]) + 0.16 * side, -gap))
+            if -gap < 700:
+                d.line([*p, p[0]], fill=edge, width=line)
+
+
+def _close_building(d, b: Building, low, high, eye, cam, project, shade, night, white, line, sun_dir) -> None:
+    """A building beside the camera: every wall and window is cut where it passes the eye.
+    ``low`` and ``high`` are its corners as the camera sees them."""
+    import numpy as np
+
+    if max(low[:, 2].max(), high[:, 2].max()) < 2:
+        return
+    ident = int(abs(b.centre[0] * 7.3) + abs(b.centre[1] * 13.7))
+    wall = b.colour or WALLS[ident % len(WALLS)]
+    if b.colour and sum(b.colour) < 120:
+        wall = _mix(b.colour, (150, 150, 150), 0.4)
+    nxt = np.roll(np.arange(len(b.xy)), -1)
+    run = b.xy[nxt] - b.xy
+    length = np.hypot(run[:, 0], run[:, 1])
+    mids = b.xy + run / 2
+    normals = np.column_stack([-run[:, 1], run[:, 0]]) / np.maximum(length, 1e-6)[:, None]
+    gap = np.hypot(mids[:, 0] - eye[0], mids[:, 1] - eye[1])
+    seen = np.nonzero(((normals * (eye[:2] - mids)).sum(axis=1) > 0) & (length > 0.3))[0]
+    floors = max(1, int((b.walls - b.base) / 3.6))
+    for i in seen[np.argsort(-gap[seen])]:
+        j = nxt[i]
+        lit = max(0.0, float(normals[i] @ sun_dir)) if sun_dir is not None else 0.35
+        p = project(np.array([low[i], low[j], high[j], high[i]]))
+        if not p:
+            continue
+        d.polygon(p, fill=shade(wall, 0.62 + 0.42 * lit, gap[i]))
+        if b.walls - b.base < 2.5 or length[i] < 1.6:       # a chimney or a corner, not a room
+            continue
+        cols = max(1, min(60, int(length[i] / 4.5)))
+        k, m = (v.ravel() for v in np.meshgrid(np.arange(min(floors, 60)), np.arange(cols), indexing="ij"))
+        on = ((ident + i * 7919 + k * 104729 + m * 1299709) * 2654435761 >> 13) % 10 < 4
+        u = np.stack([m + 0.28, m + 0.72, m + 0.72, m + 0.28], axis=1)[..., None] / cols
+        v = np.stack([k + 0.28, k + 0.28, k + 0.78, k + 0.78], axis=1)[..., None] / floors
+        bottom, top = low[i] + (low[j] - low[i]) * u, high[i] + (high[j] - high[i]) * u
+        panes = bottom + (top - bottom) * v
+        glass, dark = shade(_mix(wall, (70, 92, 116), 0.55), 0.8, gap[i]), shade(_mix(wall, (40, 48, 70), 0.7), 0.7, gap[i])
+        frame = shade(_mix(wall, (255, 255, 255), 0.25), 0.8, gap[i])
+        for lamp, q in zip(on, panes):
+            if q[:, 2].min() < 2:
+                continue
+            p = project(q)
+            if p:
+                d.polygon(p, fill=((244, 208, 128) if lamp else dark) if night else glass)
+                if q[:, 2].min() < 45:
+                    d.line([*p, p[0]], fill=frame, width=line)
+                    across = [((p[a][0] + p[c][0]) / 2, (p[a][1] + p[c][1]) / 2) for a, c in ((0, 1), (3, 2))]
+                    d.line(across, fill=frame, width=line)
+    roof = (236, 240, 246) if white else b.roof_colour or _mix(wall, (255, 255, 255), 0.18)
+    edge, close = shade(wall, 0.42, float(gap.min())), float(gap.min())
+    if b.roof:
+        _slopes(d, b, roof, eye, cam, project, shade, sun_dir, edge, line)
+    elif eye[2] > b.height:
+        p = project(high)
+        if p:
+            d.polygon(p, fill=shade(roof, 1.0, close))
+        if b.height - b.base > 2.5:                     # a flat roof has a low wall around it
+            middle = high.mean(axis=0)
+            p = project(middle + (high - middle) * 0.94)
+            if p:
+                d.polygon(p, fill=shade(roof, 0.90, close))
+                d.line([*p, p[0]], fill=shade(roof, 0.70, close), width=line)
+    for i in seen:
+        for a, c in ((high[i], high[nxt[i]]), (low[i], high[i]), (low[nxt[i]], high[nxt[i]])):
+            if max(a[2], c[2]) < 2:
+                continue
+            if a[2] < 2:
+                a = a + (c - a) * ((2 - a[2]) / (c[2] - a[2]))
+            if c[2] < 2:
+                c = c + (a - c) * ((2 - c[2]) / (a[2] - c[2]))
+            p, q = project.point(a), project.point(c)
+            if b.mapped_height:
+                d.line([p, q], fill=edge, width=line)
+            else:
+                _dashed(d, p, q, edge, line, 5 * line)
+
+
 def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, int] = (1664, 960),
          seed: int = 0, phase: float = 0.0, supersample: float = 2.0, max_buildings: int = MAX_BUILDINGS,
-         key: str | None = None, drift: float | None = None):
+         key: str | None = None, drift: float | None = None, figure=None):
     """One picture of the place. ``phase`` is seconds into an animation, ``key``
-    asks for one kind of sky, ``drift`` moves the clouds (see synthetic_still)."""
+    asks for one kind of sky, ``drift`` moves the clouds (see synthetic_still).
+    ``figure`` is someone among the houses (see dmm.flight): then the camera may
+    stand in the street, so what is close to it is cut at the eye, not left out."""
     import numpy as np
     from PIL import Image, ImageDraw
 
@@ -364,13 +500,22 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
             return None
         return [tuple(p) for p in s]
 
+    ground_poly.point = lambda c: tuple(np.clip(screen(c[None]), -6 * W, 7 * W)[0])
     rng = random.Random(seed)  # noqa: S311 -- drawing, not security
     # sky
     rows = np.clip(np.arange(H) / max(1.0, horizon), 0, 1)[:, None]
     grad = (np.array(top) + (np.array(hor) - np.array(top)) * rows).astype(np.uint8)
     img = Image.fromarray(np.repeat(grad[:, None, :], W, axis=1), "RGB")
     d = ImageDraw.Draw(img)
-    if night and cloud < 70:
+    if night and cloud < 70 and figure is not None:      # stars that stay in the sky while the camera turns
+        towards = np.random.default_rng(seed).normal(size=(1500, 3))
+        towards = towards[towards[:, 2] > 0] @ basis.T
+        towards = towards[towards[:, 2] > 0.05]
+        for n_s, (x, y) in enumerate(zip(cx + f * towards[:, 0] / towards[:, 2], cy - f * towards[:, 1] / towards[:, 2])):
+            if 0 <= x < W and 0 <= y < horizon:
+                b = 90 + n_s * 37 % 130
+                d.ellipse([x, y, x + line, y + line], fill=(b, b, min(255, b + 20)))
+    elif night and cloud < 70:
         for _ in range(160):
             x, y, b = rng.randint(0, W), rng.randint(0, max(1, int(horizon))), rng.randint(90, 200)
             d.ellipse([x, y, x + line, y + line], fill=(b, b, min(255, b + 20)))
@@ -463,12 +608,38 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
                  | ((sa[:, 1] > H) & (sb[:, 1] > H)))
         px = np.clip(f * widths / ((a[:, 2] + b[:, 2]) / 2), 1, W // 12).astype(int)
         glow = _mix(road, lane_glow, 0.35)
+        if figure is not None:                  # roads underfoot are surfaces, not lines, and streets lie over paths
+            starts = np.concatenate([q[:-1] for _, q in place.roads])[keep]
+            ends = np.concatenate([q[1:] for _, q in place.roads])[keep]
+            run = ends - starts
+            run /= np.maximum(np.hypot(*run.T), 1e-6)[:, None]
+            side = np.column_stack([-run[:, 1], run[:, 0]]) * widths[:, None] / 2
+            dim = _mix(road, lane_glow, 0.14)
+            close = np.nonzero((np.minimum(np.hypot(*(starts - eye[:2]).T), np.hypot(*(ends - eye[:2]).T)) < np.where(widths >= 5, 420, 160)))[0]
+            close = close[np.argsort(widths[close], kind="stable")]
+            more = run * widths[:, None] * 0.3
+            corners = np.stack([starts - more + side, ends + more + side, ends + more - side, starts - more - side], axis=1)[close]
+            for i, c in zip(close, cam(corners.reshape(-1, 2), 0.0).reshape(-1, 4, 3)):
+                p = ground_poly(c)
+                if p:
+                    d.polygon(p, fill=(glow if widths[i] >= 8 else dim) if night and widths[i] >= 5 else road)
+            seen[close] = False
         for i in np.nonzero(seen)[0]:
             d.line([tuple(sa[i]), tuple(sb[i])], fill=glow if night and widths[i] >= 8 else road, width=int(px[i]))
 
     sun_dir = np.array([math.sin(math.radians(az)), math.cos(math.radians(az))])
     # sort far to near by the distance from the eye
     order = sorted(place.buildings[:max_buildings], key=lambda b: -math.hypot(b.centre[0] - eye[0], b.centre[1] - eye[1]))
+    behind = len(order)
+    if figure is not None:
+        reach = math.dist(figure.at[1][:2], eye[:2])
+        gaps = [math.hypot(b.centre[0] - eye[0], b.centre[1] - eye[1]) for b in order]
+        wide = [float(np.hypot(*(b.xy - b.centre).T).max()) for b in order]
+        hiding = [g - w < reach and _hides(b, eye, figure.at) for b, g, w in zip(order, gaps, wide)]
+        least = min((g for g, h in zip(gaps, hiding) if h), default=0.0)
+        front = [h or g < least for g, h in zip(gaps, hiding)]
+        order = [b for b, late in zip(order, front) if not late] + [b for b, late in zip(order, front) if late]
+        behind = len(order) - sum(front)
     # shadows on the ground when the sun is out
     if alt > 4 and cloud < 65 and not night:
         mask = Image.new("L", (W, H), 0)
@@ -499,16 +670,24 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
         per = [len(b.xy) for b in order]
         cuts = np.cumsum(per)[:-1]
         c_lo = cam(foot, np.repeat([b.base for b in order], per))
-        c_hi = cam(foot, np.repeat([b.height for b in order], per))
+        c_hi = cam(foot, np.repeat([b.walls for b in order], per))
         with np.errstate(divide="ignore", invalid="ignore"):
             s_lo, s_hi = screen(c_lo), screen(c_hi)
         lows, highs = np.split(c_lo[:, 2], cuts), np.split(c_hi[:, 2], cuts)
         s_lows, s_highs = np.split(s_lo, cuts), np.split(s_hi, cuts)
+        c_lows, c_highs = np.split(c_lo, cuts), np.split(c_hi, cuts)
     for n_b, b in enumerate(order):
+        if n_b == behind:
+            figure.paint(img, lens)
         dist = math.hypot(b.centre[0] - eye[0], b.centre[1] - eye[1])
-        if min(lows[n_b].min(), highs[n_b].min()) < 25:   # behind the eye or in its face
-            continue
+        first_seen = min(lows[n_b].min(), highs[n_b].min())
         sl, sh = s_lows[n_b], s_highs[n_b]
+        if first_seen < 25 and figure is None:   # behind the eye or in its face
+            continue
+        if first_seen < 60 and figure is not None:
+            _close_building(d, b, c_lows[n_b], c_highs[n_b], eye, cam, ground_poly, shade, night, white, line,
+                            sun_dir if alt > 0 and cloud < 85 else None)
+            continue
         if sh[:, 0].max() < 0 or sh[:, 0].min() > W or sl[:, 1].max() < 0 or sh[:, 1].min() > H:
             continue
         # stable per building, so an animated view does not flicker
@@ -531,7 +710,7 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
             lit = max(0.0, float(normal @ sun_dir)) if alt > 0 and cloud < 85 else 0.35
             quad = [tuple(sl[i]), tuple(sl[j]), tuple(sh[j]), tuple(sh[i])]
             d.polygon(quad, fill=shade(wall, 0.62 + 0.42 * lit, dist))
-            floors = int((b.height - b.base) / 3.6)
+            floors = int((b.walls - b.base) / 3.6)
             if dist < 1100 and floors >= 2 and f * 3.6 / dist > 5 * line:
                 cols = max(1, min(40, int(length / 4.5)))
                 k, m = (v.ravel() for v in np.meshgrid(np.arange(min(floors, 100)), np.arange(cols), indexing="ij"))
@@ -550,7 +729,10 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
                         d.line([tuple(p), tuple(q)], fill=edge, width=line)
                     else:
                         _dashed(d, tuple(p), tuple(q), edge, line, 5 * line)
-        roof = (236, 240, 246) if white else _mix(wall, (255, 255, 255), 0.18)
+        roof = (236, 240, 246) if white else b.roof_colour or _mix(wall, (255, 255, 255), 0.18)
+        if b.roof:
+            _slopes(d, b, roof, eye, cam, ground_poly, shade, sun_dir if alt > 0 and cloud < 85 else None, edge, line)
+            continue
         d.polygon([tuple(p) for p in sh], fill=shade(roof, 1.0, dist))
         if dist < 1300:
             for i, j in enumerate(nxt):
@@ -559,6 +741,8 @@ def draw(place: Place, view: View, weather: dict, unix: float, size: tuple[int, 
                 else:
                     _dashed(d, tuple(sh[i]), tuple(sh[j]), edge, line, 5 * line)
 
+    if figure is not None and behind == len(order):
+        figure.paint(img, lens)
     if (W, H) != tuple(size):
         img = img.resize(size, Image.LANCZOS)
     return synthetic_still._weather_marks(img, weather, random.Random(seed + 1), phase)  # noqa: S311 -- drawing

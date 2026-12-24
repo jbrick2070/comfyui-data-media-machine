@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from . import net, paths
-from .contracts import CAMERA_FILM_LABEL, SATELLITE_LABEL
+from .contracts import CAMERA_FILM_LABEL, CAMERA_FILM_SANTA_LABEL, SATELLITE_LABEL, TRAIL_NOTE
 from .geo import haversine_km
 from .providers.cameras import CAMERA_PROVIDERS, GIBS_HOSTS, GIBS_LAYERS, gibs_passes, gibs_urls
 
@@ -63,18 +63,24 @@ def _picture(body: bytes):
     return img if small.max() >= 30 and small.std() >= 3 else None
 
 
-def write_film(pictures: list, size: tuple[int, int], out: Path, prepare=None, seconds: float = FILM_S) -> dict:
+def show_for(count: int, seconds: float = FILM_S) -> int:
+    """How many video frames each of ``count`` pictures stays up."""
+    return max(2, min(LONGEST_SHOW, math.ceil(seconds * FPS / count)))
+
+
+def write_film(pictures: list, size: tuple[int, int], out: Path, prepare=None, seconds: float = FILM_S, over=None) -> dict:
     """Join ``(time, image bytes)`` rows into a silent clip of at least ``seconds``,
-    unless there are too few pictures; returns the film record."""
+    unless there are too few pictures; returns the film record. ``over(picture, n)``
+    may draw on the finished video frame ``n``, after one picture has faded into the next."""
     from PIL import Image
 
     from .globe import _write_clip
     from .scene import _fit
 
-    show = max(2, min(LONGEST_SHOW, math.ceil(seconds * FPS / len(pictures))))
+    show = show_for(len(pictures), seconds)
     fade = show // 2 if show >= 4 else 0
 
-    def frames():
+    def joined():
         last = None
         for _t, body in pictures:
             with Image.open(io.BytesIO(body)) as src:
@@ -85,7 +91,8 @@ def write_film(pictures: list, size: tuple[int, int], out: Path, prepare=None, s
                 yield Image.blend(last, now, (k + 1) / (fade + 1)) if last is not None and k < fade else now
             last = now
 
-    count = _write_clip(frames(), size, FPS, 1, out)
+    frames = joined() if over is None else (over(img, n) for n, img in enumerate(joined()))
+    count = _write_clip(frames, size, FPS, 1, out)
     return {"clip": paths.to_rel(out), "frames": count, "fps": FPS, "times": [float(t) for t, _ in pictures],
             "show": show, "clock": "minute"}
 
@@ -154,8 +161,9 @@ def _marker(name: str):
 
 
 def satellite_day(loc: dict, now: float, size: tuple[int, int], out: Path, half_km: float = HALF_KM,
-                  seconds: float = FILM_S) -> tuple[dict, str, object]:
-    """24 hours in 10-minute pictures: (film, label, last picture). Raises NoFilm."""
+                  seconds: float = FILM_S, trail=None) -> tuple[dict, str, object]:
+    """24 hours in 10-minute pictures: (film, label, last picture). Raises NoFilm.
+    ``trail`` is Santa mode's gold line (see dmm.visitor.trail)."""
     layer = goes_for(loc["lat"], loc["lon"])
     if layer is None:
         raise NoFilm("no 10-minute satellite covers this place")
@@ -165,8 +173,17 @@ def satellite_day(loc: dict, now: float, size: tuple[int, int], out: Path, half_
                       layer + "_ABI_GeoColor", half_km)
     if len(got) < GOES_STEPS // 2:
         raise NoFilm("only %d of %d %s pictures arrived" % (len(got), GOES_STEPS, layer))
-    film = write_film(got, size, out, _marker(loc["name"]), seconds)
-    return film, f"{SATELLITE_LABEL}, {layer}, 24 hours (city lights are a fixed map)", _picture(got[-1][1])
+    add = trail([t for t, _body in got]) if trail else None
+    show = show_for(len(got), seconds)
+
+    def over(img, n: int):
+        img = img.copy()
+        add(img, n / show)
+        return img
+
+    film = write_film(got, size, out, _marker(loc["name"]), seconds, over if add else None)
+    label = f"{SATELLITE_LABEL}, {layer}, 24 hours (city lights are a fixed map)"
+    return film, label + (TRAIL_NOTE if add else ""), _picture(got[-1][1])
 
 
 def satellite_days(loc: dict, now: float, size: tuple[int, int], out: Path) -> tuple[dict, str, object]:
@@ -183,8 +200,16 @@ def satellite_days(loc: dict, now: float, size: tuple[int, int], out: Path) -> t
 
 
 # ---------------- cameras ----------------
-def camera_film(camera: dict, now: float, zone, size: tuple[int, int], out: Path) -> tuple[dict, str]:
-    """The camera's own older pictures as a film: (film, label). Raises NoFilm."""
+def _fitted(rows: list, size: tuple[int, int]) -> list:
+    """The pictures of a film as it shows them, at a quarter of its size."""
+    from .scene import _fit
+
+    return [_fit(_picture(body), size[0] // 4, size[1] // 4) for _t, body in rows]
+
+
+def camera_film(camera: dict, now: float, zone, size: tuple[int, int], out: Path, visitor=None) -> tuple[dict, str]:
+    """The camera's own older pictures as a film: (film, label). Raises NoFilm.
+    ``visitor`` may send Santa mode's traveller through the sky (see dmm.visitor)."""
     from datetime import datetime
     from email.utils import parsedate_to_datetime
 
@@ -208,7 +233,8 @@ def camera_film(camera: dict, now: float, zone, size: tuple[int, int], out: Path
     if len(rows) < FEWEST_CAMERA:
         raise NoFilm("only %d different pictures from %s" % (len(rows), prov.name))
     got = sorted(rows.items())
-    film = write_film(got, size, out)
+    over = visitor([t for t, _body in got], _fitted(got, size), show_for(len(got))) if visitor else None
+    film = write_film(got, size, out, over=over)
     first, last = (datetime.fromtimestamp(t, zone).strftime("%H:%M") for t in (got[0][0], got[-1][0]))
     span = "24 hours" if got[-1][0] - got[0][0] > 20 * 3600 else f"{first} to {last}"
-    return film, f"{CAMERA_FILM_LABEL} {camera['name']}, {prov.name}, {span}"
+    return film, f"{CAMERA_FILM_SANTA_LABEL if over else CAMERA_FILM_LABEL} {camera['name']}, {prov.name}, {span}"
