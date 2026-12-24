@@ -9,6 +9,7 @@ Station lists are cached in the state dir for ``list_ttl_s`` seconds.
 """
 from __future__ import annotations
 
+import calendar
 import concurrent.futures as cf
 import json
 import math
@@ -403,24 +404,45 @@ class Austin(CameraProvider):
 # ---------------------------------------------------------------------------
 GIBS_HOSTS = ("gibs.earthdata.nasa.gov",)
 GIBS_CREDIT = "Satellite imagery: NASA GIBS / Worldview"
+GIBS_LAG_S = 6 * 3600        # by then NASA has published a daily picture
 #: Tried in order. MODIS Terra and SNPP layers came back empty for 2026 dates
 #: when checked on 2026-12-19; NOAA-20 answered.
 GIBS_LAYERS = ("VIIRS_NOAA20_CorrectedReflectance_TrueColor", "VIIRS_NOAA21_CorrectedReflectance_TrueColor",
                "VIIRS_SNPP_CorrectedReflectance_TrueColor")
 
 
-def gibs_url(lat: float, lon: float, day: str, half_km: float = 60.0, width: int = 1280, height: int = 736,
-             layer: str = GIBS_LAYERS[0]) -> str:
-    """WMS GetMap for a true-colour tile around a point (EPSG:4326, lat-lon order)."""
+def gibs_urls(lat: float, lon: float, day: str, half_km: float = 60.0, width: int = 1280, height: int = 736,
+              layer: str = GIBS_LAYERS[0]) -> list[str]:
+    """WMS GetMap for a true-colour picture around a point (EPSG:4326, lat-lon order).
+    Two addresses, left and right, where it crosses the 180 degree line: NASA leaves
+    everything past the line black. Its days begin and end on that line, so of a daily
+    picture the right part is filed one day before the left; ``day`` is the place's own."""
     dlat = half_km / 111.0 * height / width
     dlon = half_km / (111.0 * max(0.1, math.cos(math.radians(lat))))
-    bbox = f"{lat - dlat:.4f},{lon - dlon:.4f},{lat + dlat:.4f},{lon + dlon:.4f}"
-    return ("https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0"
-            f"&LAYERS={layer}&STYLES=&FORMAT=image/jpeg&CRS=EPSG:4326&BBOX={bbox}"
-            f"&WIDTH={width}&HEIGHT={height}&TIME={day}")
+    west, east = lon - dlon, lon + dlon
+    parts = [(west, east, width, day)]
+    left = round(width * ((180 if east > 180 else -180) - west) / (east - west))
+    if 0 < left < width:
+        days = [day, day]
+        if len(day) == 10:                                    # a date alone: one picture a day
+            noon = calendar.timegm(time.strptime(day, "%Y-%m-%d")) + 43200
+            days = [gibs_date(noon + (86400 if lon < 0 else 0)), gibs_date(noon - (86400 if lon >= 0 else 0))]
+        parts = [(west + 360 if west < -180 else west, 180.0, left, days[0]),
+                 (-180.0, east - 360 if east > 180 else east, width - left, days[1])]
+    return ["https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0"
+            f"&LAYERS={layer}&STYLES=&FORMAT=image/jpeg&CRS=EPSG:4326&BBOX={lat - dlat:.4f},{a:.4f},{lat + dlat:.4f},{b:.4f}"
+            f"&WIDTH={wide}&HEIGHT={height}&TIME={when}" for a, b, wide, when in parts]
 
 
-def gibs_day(now: float | None = None) -> str:
-    """Yesterday (UTC): today's daily composite is often incomplete."""
-    t = (now if now is not None else base.now()) - 86400
+def gibs_date(t: float) -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(t))
+
+
+def gibs_passes(lon: float, count: int, now: float | None = None) -> list[tuple[float, str]]:
+    """The last daily pictures of a place, oldest first: (when the satellite passed, the
+    UTC day NASA files it under). They pass at about 13:30 by the sun, which in the far
+    west is after that day has ended. Today's picture is often incomplete."""
+    now = now if now is not None else base.now()
+    passed = (13.5 - lon / 15) * 3600
+    last = min(now // 86400 - 1, (now - passed - GIBS_LAG_S) // 86400)
+    return [(day * 86400 + passed, gibs_date(day * 86400)) for day in (last - k for k in reversed(range(count)))]

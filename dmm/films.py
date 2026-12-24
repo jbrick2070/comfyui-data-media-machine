@@ -15,12 +15,11 @@ from pathlib import Path
 from . import net, paths
 from .contracts import CAMERA_FILM_LABEL, SATELLITE_LABEL
 from .geo import haversine_km
-from .providers.cameras import CAMERA_PROVIDERS, GIBS_HOSTS, GIBS_LAYERS, gibs_url
+from .providers.cameras import CAMERA_PROVIDERS, GIBS_HOSTS, GIBS_LAYERS, gibs_passes, gibs_urls
 
 FPS = 25.0
 #: About how long a film runs, and the longest one picture stays up.
 FILM_S, LONGEST_SHOW = 11.5, 24     # seconds, video frames
-DAY_S = 86400.0
 #: NASA's 10-minute colour pictures: layer prefix -> longitude under the satellite.
 GOES = {"GOES-East": -75.2, "GOES-West": -137.2}
 #: Beyond this angle from the point under the satellite the view is too slanted.
@@ -92,6 +91,44 @@ def write_film(pictures: list, size: tuple[int, int], out: Path, prepare=None, s
 
 
 # ---------------- satellites ----------------
+def side_by_side(bodies: list) -> bytes:
+    """The parts of one satellite picture (see ``gibs_urls``) as one; empty when a part is missing."""
+    from PIL import Image
+
+    if not all(bodies):
+        return b""
+    if len(bodies) == 1:
+        return bodies[0]
+    try:
+        parts = [Image.open(io.BytesIO(body)).convert("RGB") for body in bodies]
+    except (OSError, ValueError):
+        return b""
+    whole, x = Image.new("RGB", (sum(p.width for p in parts), parts[0].height)), 0
+    for part in parts:
+        whole.paste(part, (x, 0))
+        for edge, beside in ((x, x + 2), (x + part.width - 2, x + part.width - 3)):
+            if part.width > 4 and 0 < edge < whole.width - 2:         # NASA darkens two columns at the line
+                whole.paste(whole.crop((beside, 0, beside + 1, whole.height)).resize((2, whole.height)), (edge, 0))
+        x += part.width
+    out = io.BytesIO()
+    whole.save(out, "JPEG", quality=95, subsampling=0)
+    return out.getvalue()
+
+
+def _from_above(loc: dict, moments: list, layer: str, half_km: float) -> list:
+    """``(time, image bytes)`` for every ``(time, NASA's name for it)`` whose picture
+    arrived and shows something."""
+    asked = [gibs_urls(loc["lat"], loc["lon"], name, half_km=half_km, width=ASK[0], height=ASK[1], layer=layer)
+             for _t, name in moments]
+    answers = iter(_fetch([url for urls in asked for url in urls], GIBS_HOSTS))
+    rows = []
+    for (t, _name), urls in zip(moments, asked):
+        body = side_by_side([r.body if r else b"" for r in (next(answers) for _ in urls)])
+        if _picture(body):
+            rows.append((t, body))
+    return rows
+
+
 def goes_for(lat: float, lon: float) -> str | None:
     """The 10-minute satellite that sees a place well, or None (Europe, Africa, most of Asia)."""
     best = min((haversine_km(lat, lon, 0.0, lon0) / 111.2, name) for name, lon0 in GOES.items())
@@ -124,9 +161,8 @@ def satellite_day(loc: dict, now: float, size: tuple[int, int], out: Path, half_
         raise NoFilm("no 10-minute satellite covers this place")
     end = int((now - GOES_LAG_S) // 600) * 600       # the newest pictures arrive late
     stamps = [end - (GOES_STEPS - 1 - k) * 600 for k in range(GOES_STEPS)]
-    urls = [gibs_url(loc["lat"], loc["lon"], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t)), half_km=half_km,
-                     width=ASK[0], height=ASK[1], layer=layer + "_ABI_GeoColor") for t in stamps]
-    got = [(t, r.body) for t, r in zip(stamps, _fetch(urls, GIBS_HOSTS)) if r is not None and _picture(r.body)]
+    got = _from_above(loc, [(t, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))) for t in stamps],
+                      layer + "_ABI_GeoColor", half_km)
     if len(got) < GOES_STEPS // 2:
         raise NoFilm("only %d of %d %s pictures arrived" % (len(got), GOES_STEPS, layer))
     film = write_film(got, size, out, _marker(loc["name"]), seconds)
@@ -135,13 +171,9 @@ def satellite_day(loc: dict, now: float, size: tuple[int, int], out: Path, half_
 
 def satellite_days(loc: dict, now: float, size: tuple[int, int], out: Path) -> tuple[dict, str, object]:
     """One picture a day for the last days, anywhere with daylight: like satellite_day."""
-    today = math.floor(now / DAY_S)
-    stamps = [(today - DAYS + k) * DAY_S + DAY_S / 2 for k in range(DAYS)]      # ends yesterday
     got: list = []
     for layer in GIBS_LAYERS:
-        urls = [gibs_url(loc["lat"], loc["lon"], time.strftime("%Y-%m-%d", time.gmtime(t)), half_km=DAILY_HALF_KM,
-                         width=ASK[0], height=ASK[1], layer=layer) for t in stamps]
-        got = [(t, r.body) for t, r in zip(stamps, _fetch(urls, GIBS_HOSTS)) if r is not None and _picture(r.body)]
+        got = _from_above(loc, gibs_passes(loc["lon"], DAYS, now), layer, DAILY_HALF_KM)
         if len(got) >= DAYS // 2:
             break
     else:

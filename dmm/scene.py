@@ -22,8 +22,8 @@ from .contracts import (CAMERA_LABEL, LIVE, MOVE_DRAW, MOVE_FILM, MOVE_MODEL, MO
                         SRC_SATELLITE, SRC_SYNTHETIC, SYNTHETIC_LABEL, SYNTHETIC_LABELS, Bundle, Shot)
 from .maptiles import MapUnavailable
 from .providers import base
-from .providers.cameras import (CAMERA_PROVIDERS, GIBS_CREDIT, GIBS_HOSTS, GIBS_LAYERS, cameras_near, gibs_day,
-                                gibs_url)
+from .providers.cameras import (CAMERA_PROVIDERS, GIBS_CREDIT, GIBS_HOSTS, GIBS_LAYERS, cameras_near, gibs_passes,
+                                gibs_urls)
 from .sun import _zone
 
 ROLE_ORDER = ("street", "wide", "detail", "street", "detail", "street")
@@ -129,10 +129,11 @@ def _try_cameras(bundle: Bundle, wanted: int, notes: list[str]) -> list[tuple]:
 
 def _satellite(bundle: Bundle, notes: list[str]):
     loc = bundle["location"]
+    [(_passed, day)] = gibs_passes(loc["lon"], 1)
     for layer in GIBS_LAYERS:
-        url = gibs_url(loc["lat"], loc["lon"], gibs_day(), layer=layer)
         try:
-            body = net.fetch(url, allowed_hosts=GIBS_HOSTS, timeout=20, max_bytes=6 * 1024 * 1024).body
+            body = films.side_by_side([net.fetch(url, allowed_hosts=GIBS_HOSTS, timeout=20, max_bytes=6 * 1024 * 1024).body
+                                       for url in gibs_urls(loc["lat"], loc["lon"], day, layer=layer)])
         except net.FetchError as exc:
             notes.append(f"gibs {layer.split('_')[1]}: {exc}")
             continue
@@ -194,7 +195,7 @@ def choose_scenes(bundle: Bundle, n_shots: int = 3, use_cameras: bool = True, us
         img, kind, label, cam_info, prompt = None, SRC_SYNTHETIC, SYNTHETIC_LABEL, {}, ""
         motion, drawing = MOVE_ZOOM, {}
         if role == "wide" and satellite is not None:
-            img, kind, label = satellite, SRC_SATELLITE, f"{SATELLITE_LABEL}, {gibs_day()}"
+            img, kind, label = satellite, SRC_SATELLITE, f"{SATELLITE_LABEL}, {gibs_passes(loc['lon'], 1)[0][1]}"
             if film:
                 label, motion = film[1], MOVE_FILM
             for credit in (GIBS_CREDIT, films.GEOCOLOR_CREDIT if film and "GOES" in label else GIBS_CREDIT):

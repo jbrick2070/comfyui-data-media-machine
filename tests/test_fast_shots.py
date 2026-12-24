@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import shutil
 import time
+from datetime import datetime
 from types import SimpleNamespace
 
 import numpy as np
@@ -128,6 +129,81 @@ def test_a_satellite_day_skips_lost_pictures_and_keeps_the_times(monkeypatch):
         films.satellite_day(SEA, NOW, SMALL, paths.sub_dir("films") / "b.mp4")
     with pytest.raises(films.NoFilm, match="no 10-minute satellite"):
         films.satellite_day(NAIROBI, NOW, SMALL, paths.sub_dir("films") / "b.mp4")
+
+
+def _box(url):
+    """(south, west, north, east, width) asked from NASA."""
+    asked = dict(p.split("=", 1) for p in url.split("?", 1)[1].split("&"))
+    return (*map(float, asked["BBOX"].split(",")), int(asked["WIDTH"]))
+
+
+@pytest.mark.parametrize("lon", (178.44, -176.66, 180.0, -180.0, 175.32, -175.32, 174.76, -157.86, 0.0))
+def test_no_satellite_picture_is_asked_past_the_180_degree_line(lon):
+    half = films.HALF_KM / 111.0
+    parts = [_box(u) for u in cameras.gibs_urls(0.0, lon, "2026-12-22", half_km=films.HALF_KM)]
+    assert len(parts) == (2 if abs(lon) + half > 180 else 1) and sum(p[4] for p in parts) == 1280
+    assert all(-180 <= west < east <= 180 and wide > 0 for _s, west, _n, east, wide in parts)
+    assert sum(east - west for _s, west, _n, east, _w in parts) == pytest.approx(2 * half, abs=1e-3)
+    assert (parts[0][1] - (lon - half)) % 360 == pytest.approx(0, abs=1e-3) or \
+        (parts[0][1] - (lon - half)) % 360 == pytest.approx(360, abs=1e-3)
+    assert len(cameras.gibs_urls(0.0, 180 - half + 1e-5, "2026-12-22", half_km=films.HALF_KM)) == 1     # nothing to add
+    if len(parts) == 2:                                               # they meet on the line, at the same scale
+        assert parts[0][3] == 180 and parts[1][1] == -180
+        for _s, west, _n, east, wide in parts:
+            assert wide == pytest.approx(1280 * (east - west) / (2 * half), abs=1)
+
+
+def test_each_side_of_the_180_degree_line_gets_its_own_day():
+    def days(lon, day):
+        return [u.rsplit("TIME=", 1)[1] for u in cameras.gibs_urls(-20.0, lon, day, half_km=300)]
+
+    assert days(179.0, "2026-12-22") == ["2026-12-22", "2026-12-21"]
+    assert days(-179.0, "2026-12-22") == ["2026-12-23", "2026-12-22"]
+    assert days(100.0, "2026-12-22") == ["2026-12-22"]
+    assert days(179.0, "2026-12-22T10:20:00Z") == ["2026-12-22T10:20:00Z"] * 2       # one moment, both sides
+
+
+@pytest.mark.parametrize("lon, zone", ((174.76, "Pacific/Auckland"), (178.44, "Pacific/Fiji"), (-175.2, "Pacific/Tongatapu"),
+                                       (-176.66, "America/Adak"), (-157.86, "Pacific/Honolulu"), (36.82, "Africa/Nairobi")))
+def test_a_daily_picture_shows_the_date_it_had_where_it_was_taken(lon, zone):
+    for now in (NOW, NOW + 4 * 3600, NOW + 12 * 3600):
+        passes = cameras.gibs_passes(lon, 10, now)
+        assert len(passes) == 10 and passes == sorted(passes) and passes[-1][0] <= now - cameras.GIBS_LAG_S
+        local = [datetime.fromtimestamp(t, day_zone(zone)) for t, _day in passes]
+        assert all(12 <= at.hour <= 15 for at in local)               # in the early afternoon there
+        assert now - passes[-1][0] < 54 * 3600
+
+
+def test_the_line_itself_leaves_no_dark_columns():
+    def part(wide, dark):
+        pixels = np.full((64, wide, 3), 180, dtype=np.uint8)
+        pixels[:, dark] = 40
+        out = io.BytesIO()
+        Image.fromarray(pixels).save(out, "PNG")
+        return out.getvalue()
+
+    whole = Image.open(io.BytesIO(films.side_by_side([part(100, [98, 99]), part(60, [0, 1])])))
+    assert whole.size == (160, 64) and np.asarray(whole).min() > 170
+    assert films.side_by_side([b"one"]) == b"one" and films.side_by_side([part(8, []), b""]) == b""
+    assert films.side_by_side([part(8, []), b"broken"]) == b""
+
+
+@needs_ffmpeg
+def test_a_satellite_day_across_the_180_degree_line_has_no_black_part(monkeypatch):
+    def fetch(urls, *_a, **_k):
+        bodies = []
+        for i, url in enumerate(urls):
+            wide, out = _box(url)[4], io.BytesIO()
+            pixels = np.random.default_rng(i).integers(60, 255, (46, max(1, wide // 16), 3), dtype=np.uint8)
+            Image.fromarray(pixels).resize((wide, 736), Image.NEAREST).save(out, "JPEG")
+            bodies.append(None if i == 7 else out.getvalue())         # the right part of the fourth picture
+        return _answers(bodies)
+
+    monkeypatch.setattr(films, "_fetch", fetch)
+    fiji = dict(SEA, name="Suva", lat=-18.14, lon=178.44)
+    film, _label, last = films.satellite_day(fiji, NOW, SMALL, paths.sub_dir("films") / "a.mp4")
+    assert len(film["times"]) == 143 and last.size == (1280, 736)     # half a picture is not shown
+    assert np.asarray(last).min(axis=(0, 2)).max() > 0 and np.asarray(last).mean(axis=(0, 2)).min() > 60
 
 
 @needs_ffmpeg

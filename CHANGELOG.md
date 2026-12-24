@@ -10,6 +10,12 @@
   180 degree line, where the height data does not meet; reports there end as before.
 * Bad points in the open height data are found by comparing two zoom levels:
   Bermuda, 79 m at its highest, had a needle of 482 m.
+* Satellite pictures near the 180 degree line are whole again. NASA leaves what
+  lies past the line black: about a third of the opening shot in Suva, 5 to 8% in
+  Auckland and Wellington, and half of the closing view at sea near Fiji. Both
+  sides are now fetched and joined.
+* Films with one satellite picture a day show the date of the place. Around New
+  Zealand and Fiji it was a day ahead.
 * Corrected the README: Open-Meteo's free service is for non-commercial use, as
   the flight feeds are. It had listed only the flight feeds.
 
